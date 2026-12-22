@@ -78,7 +78,9 @@ data class Draft(
     val replyToId: Long? = null,
     /** Absender (Identität). Leer = Hauptadresse des Kontos. */
     val fromName: String? = null,
-    val fromEmail: String? = null
+    val fromEmail: String? = null,
+    /** Gespeicherter Entwurf, aus dem dieser Text stammt (wird beim Speichern/Senden ersetzt). */
+    val draftId: Long? = null
 )
 
 data class TestResult(val error: String? = null, val certificate: CertificateInfo? = null) {
@@ -171,6 +173,7 @@ class MailRepository private constructor(private val context: Context) {
     private suspend fun ensureLocalPopFolders(accountId: Long) {
         folders.insertIgnore(Folder(Folder.idFor(accountId, "INBOX"), accountId, "INBOX", "Posteingang", FolderRole.INBOX))
         folders.insertIgnore(Folder(Folder.idFor(accountId, Folder.LOCAL_SENT), accountId, Folder.LOCAL_SENT, "Gesendet", FolderRole.SENT, isLocal = true))
+        folders.insertIgnore(Folder(Folder.idFor(accountId, Folder.LOCAL_DRAFTS), accountId, Folder.LOCAL_DRAFTS, "Entwürfe", FolderRole.DRAFTS, isLocal = true))
         folders.insertIgnore(Folder(Folder.idFor(accountId, Folder.LOCAL_TRASH), accountId, Folder.LOCAL_TRASH, "Papierkorb", FolderRole.TRASH, isLocal = true))
     }
 
@@ -472,7 +475,8 @@ class MailRepository private constructor(private val context: Context) {
             flagged = h.flags.any { it.equals("\\Flagged", true) },
             answered = h.flags.any { it.equals("\\Answered", true) },
             listUnsubscribe = hm["list-unsubscribe"].orEmpty(),
-            authResult = MimeUtil.authResult(hm["authentication-results"])
+            authResult = MimeUtil.authResult(hm["authentication-results"]),
+            bccList = MimeUtil.decodeEncodedWords(hm["bcc"].orEmpty())
         )
         // Vollständig nur, wenn keine weiteren Textteile zusammengesetzt werden müssen
         val complete = layout != null && (layout.html != null || layout.extraPlain.isEmpty())
@@ -567,7 +571,8 @@ class MailRepository private constructor(private val context: Context) {
             hasAttachments = layout.attachments.isNotEmpty(),
             seen = seen,
             listUnsubscribe = h["list-unsubscribe"].orEmpty(),
-            authResult = MimeUtil.authResult(h["authentication-results"])
+            authResult = MimeUtil.authResult(h["authentication-results"]),
+            bccList = MimeUtil.decodeEncodedWords(h["bcc"].orEmpty())
         )
         val id = messages.insertIgnore(m)
         if (id <= 0) return null
@@ -848,30 +853,11 @@ class MailRepository private constructor(private val context: Context) {
     suspend fun send(draft: Draft): String? = withContext(Dispatchers.IO) {
         val a = accounts.get(draft.accountId) ?: return@withContext "Absenderkonto nicht gefunden."
         val original = draft.replyToId?.let { messages.get(it) }
-        val attachments = try {
-            draft.attachments.map { att ->
-                val data = when {
-                    att.uri != null -> context.contentResolver.openInputStream(Uri.parse(att.uri))?.use { it.readBytes() }
-                        ?: throw MailException("Anhang „${att.name}“ ist nicht mehr lesbar.")
-                    att.sourceMessageId != null && att.sourceSection != null ->
-                        attachmentFile(att.sourceMessageId, att.sourceSection).readBytes()
-                    else -> ByteArray(0)
-                }
-                OutgoingAttachment(att.name, att.mimeType, data)
-            }
+        val out = try {
+            buildOutgoing(a, draft, original)
         } catch (e: Exception) {
             return@withContext e.friendlyMessage()
         }
-        val references = original?.let { (it.references + " " + it.messageId).trim() }
-        val out = OutgoingMessage(
-            from = Address(draft.fromName ?: a.senderName, draft.fromEmail?.takeIf { it.isNotBlank() } ?: a.email),
-            to = draft.to, cc = draft.cc, bcc = draft.bcc,
-            subject = draft.subject,
-            text = draft.text,
-            inReplyTo = original?.messageId?.takeIf { it.isNotBlank() },
-            references = references?.takeIf { it.isNotBlank() },
-            attachments = attachments
-        )
         val bytes = MessageBuilder.build(out)
         var warning: String? = null
         try {
@@ -907,8 +893,107 @@ class MailRepository private constructor(private val context: Context) {
                 storeRawMessage(a, Folder.idFor(a.id, Folder.LOCAL_SENT), "sent:" + out.messageId, bytes, seen = true)
             }
         }
+        // Gesendet: der gespeicherte Entwurf wird nicht mehr gebraucht
+        draft.draftId?.let { deleteDraft(it) }
         if (original != null && a.protocol == Protocol.IMAP) syncFlagsQuietly(a.id)
         warning?.let { "!$it" }
+    }
+
+    private suspend fun buildOutgoing(a: Account, draft: Draft, original: Message?): OutgoingMessage {
+        val attachments = draft.attachments.map { att ->
+            val data = when {
+                att.uri != null -> context.contentResolver.openInputStream(Uri.parse(att.uri))?.use { it.readBytes() }
+                    ?: throw MailException("Anhang „${att.name}“ ist nicht mehr lesbar.")
+                att.sourceMessageId != null && att.sourceSection != null ->
+                    attachmentFile(att.sourceMessageId, att.sourceSection).readBytes()
+                else -> ByteArray(0)
+            }
+            OutgoingAttachment(att.name, att.mimeType, data)
+        }
+        val references = original?.let { (it.references + " " + it.messageId).trim() }
+        return OutgoingMessage(
+            from = Address(draft.fromName ?: a.senderName, draft.fromEmail?.takeIf { it.isNotBlank() } ?: a.email),
+            to = draft.to, cc = draft.cc, bcc = draft.bcc,
+            subject = draft.subject,
+            text = draft.text,
+            inReplyTo = original?.messageId?.takeIf { it.isNotBlank() },
+            references = references?.takeIf { it.isNotBlank() },
+            attachments = attachments
+        )
+    }
+
+    /** Das Original, auf das ein Entwurf antwortet (über die Message-ID), falls noch vorhanden. */
+    suspend fun replyOriginalOf(m: Message): Message? = withContext(Dispatchers.IO) {
+        if (m.inReplyTo.isBlank()) null else messages.byMessageId(m.accountId, m.inReplyTo)
+    }
+
+    /**
+     * Speichert den Entwurf im Entwürfe-Ordner des Anbieters (IMAP) bzw. lokal (POP3).
+     * Ein früher gespeicherter Entwurf desselben Textes wird dabei ersetzt.
+     * Liefert eine Fehlermeldung oder null.
+     */
+    suspend fun saveDraft(draft: Draft): String? = withContext(Dispatchers.IO) {
+        val a = accounts.get(draft.accountId) ?: return@withContext "Konto nicht gefunden."
+        val original = draft.replyToId?.let { messages.get(it) }
+        val old = draft.draftId?.let { messages.get(it) }
+        try {
+            val out = buildOutgoing(a, draft, original)
+            val bytes = MessageBuilder.build(out, includeBcc = true)
+            when (a.protocol) {
+                Protocol.IMAP -> {
+                    var target: Folder? = null
+                    lock(a.id).withLock {
+                        imap(a) { c ->
+                            var drafts = folders.forAccount(a.id).firstOrNull { it.role == FolderRole.DRAFTS && it.selectable }
+                            if (drafts == null) {
+                                // Anbieter hat (noch) keinen Entwürfe-Ordner: anlegen
+                                val delimiter = folders.forAccount(a.id).firstOrNull { it.role == FolderRole.INBOX }?.delimiter ?: "/"
+                                val created = c.createFolder("Drafts") || c.createFolder("INBOX${delimiter}Drafts")
+                                if (!created) throw MailException("Auf dem Server gibt es keinen Ordner für Entwürfe und er ließ sich nicht anlegen.")
+                                refreshFolders(c, a)
+                                drafts = folders.forAccount(a.id).firstOrNull { it.role == FolderRole.DRAFTS && it.selectable }
+                                    ?: throw MailException("Der neue Entwürfe-Ordner wurde vom Server nicht gemeldet.")
+                            }
+                            target = drafts
+                            c.append(drafts.path, bytes, "(\\Seen \\Draft)")
+                            // Alte Fassung auf dem Server entfernen
+                            if (old != null && old.uid > 0) {
+                                folders.get(old.folderId)?.let { f ->
+                                    c.select(f.path)
+                                    c.deletePermanently(listOf(old.uid))
+                                }
+                                removeLocal(listOf(old.id))
+                            }
+                        }
+                    }
+                    target?.let { syncAccount(a.id, notify = false, onlyFolderId = it.id) }
+                }
+                Protocol.POP3 -> {
+                    ensureLocalPopFolders(a.id)
+                    storeRawMessage(a, Folder.idFor(a.id, Folder.LOCAL_DRAFTS), "draft:" + out.messageId, bytes, seen = true)
+                    old?.let { removeLocal(listOf(it.id)) }
+                }
+            }
+            null
+        } catch (e: Exception) {
+            Log.w(TAG, "Entwurf speichern", e)
+            e.friendlyMessage()
+        }
+    }
+
+    /** Entfernt einen gespeicherten Entwurf (nach dem Senden). Fehler sind hier unkritisch. */
+    private suspend fun deleteDraft(id: Long) {
+        val m = messages.get(id) ?: return
+        val a = accounts.get(m.accountId) ?: return
+        try {
+            if (a.protocol == Protocol.IMAP && m.uid > 0) {
+                val f = folders.get(m.folderId)
+                if (f != null) lock(a.id).withLock { imap(a) { c -> c.select(f.path); c.deletePermanently(listOf(m.uid)) } }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Entwurf löschen", e)
+        }
+        removeLocal(listOf(id))
     }
 
     private suspend fun syncFlagsQuietly(accountId: Long) {

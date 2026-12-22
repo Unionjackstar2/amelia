@@ -32,6 +32,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Attachment
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.ui.graphics.Color
+import de.tedoki.amelia.ui.theme.Brand
+import de.tedoki.amelia.ui.components.SheetRow
+import de.tedoki.amelia.ui.components.GlassSheet
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -95,6 +102,8 @@ fun ComposeScreen(vm: AmeliaViewModel, args: ComposeArgs) {
     var subject by rememberSaveable { mutableStateOf("") }
     var body by rememberSaveable { mutableStateOf("") }
     var replyToId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var draftId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var savingDraft by remember { mutableStateOf(false) }
     val attachments = remember { mutableStateListOf<DraftAttachment>() }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -109,7 +118,9 @@ fun ComposeScreen(vm: AmeliaViewModel, args: ComposeArgs) {
             fromEmail = init.fromEmail
             to = init.to
             cc = init.cc
-            showCc = init.cc.isNotBlank()
+            bcc = init.bcc
+            showCc = init.cc.isNotBlank() || init.bcc.isNotBlank()
+            draftId = init.draftId
             subject = init.subject
             body = init.body
             replyToId = init.replyToId
@@ -139,6 +150,27 @@ fun ComposeScreen(vm: AmeliaViewModel, args: ComposeArgs) {
     val dirty = loaded && (to.isNotBlank() || subject.isNotBlank() || attachments.isNotEmpty() || body.trim().length > 40)
     BackHandler { if (dirty) confirmDiscard = true else vm.pop() }
 
+    fun currentDraft(): Draft {
+        val account = accounts.orEmpty().firstOrNull { it.id == accountId }
+        val identity = account?.identityList()?.firstOrNull { it.email.equals(fromEmail, true) }
+        return Draft(
+            accountId, parseRecipients(to), parseRecipients(cc), parseRecipients(bcc), subject.trim(), body,
+            attachments.toList(), replyToId,
+            fromName = identity?.name?.ifBlank { null },
+            fromEmail = identity?.email,
+            draftId = draftId
+        )
+    }
+
+    fun saveAsDraft() {
+        confirmDiscard = false
+        savingDraft = true
+        vm.saveDraft(currentDraft()) { result ->
+            savingDraft = false
+            if (result == null) vm.pop() else error = "Entwurf nicht gespeichert: $result"
+        }
+    }
+
     fun doSend() {
         val toList = parseRecipients(to)
         val ccList = parseRecipients(cc)
@@ -149,13 +181,7 @@ fun ComposeScreen(vm: AmeliaViewModel, args: ComposeArgs) {
             invalid.isNotEmpty() -> { error = "Ungültige Adresse: ${invalid.joinToString { it.email.ifBlank { it.name } }}"; return }
         }
         sending = true
-        val account = accounts.orEmpty().firstOrNull { it.id == accountId }
-        val identity = account?.identityList()?.firstOrNull { it.email.equals(fromEmail, true) }
-        val draft = Draft(
-            accountId, toList, ccList, bccList, subject.trim(), body, attachments.toList(), replyToId,
-            fromName = identity?.name?.ifBlank { null },
-            fromEmail = identity?.email
-        )
+        val draft = currentDraft()
         vm.send(draft) { result ->
             sending = false
             if (result == null) vm.pop() else error = result
@@ -171,6 +197,7 @@ fun ComposeScreen(vm: AmeliaViewModel, args: ComposeArgs) {
                     ComposeMode.NEW -> "Neue Nachricht"
                     ComposeMode.REPLY, ComposeMode.REPLY_ALL -> "Antwort"
                     ComposeMode.FORWARD -> "Weiterleiten"
+                    ComposeMode.DRAFT -> "Entwurf"
                 },
                 style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f)
             )
@@ -265,13 +292,25 @@ fun ComposeScreen(vm: AmeliaViewModel, args: ComposeArgs) {
     }
 
     if (confirmDiscard) {
-        AlertDialog(
-            onDismissRequest = { confirmDiscard = false },
-            title = { Text("Entwurf verwerfen?") },
-            text = { Text("Die Nachricht wird nicht gespeichert.") },
-            confirmButton = { TextButton(onClick = { confirmDiscard = false; vm.pop() }) { Text("Verwerfen") } },
-            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Weiter schreiben") } }
-        )
+        GlassSheet("Nachricht nicht gesendet", onDismiss = { confirmDiscard = false }) {
+            SheetRow(Icons.Outlined.Save, "Als Entwurf speichern", "Im Entwürfe-Ordner deines Mailanbieters ablegen") { saveAsDraft() }
+            SheetRow(Icons.Outlined.Edit, "Weiter schreiben") { confirmDiscard = false }
+            SheetRow(
+                Icons.Outlined.DeleteOutline,
+                if (draftId != null) "Änderungen verwerfen" else "Verwerfen",
+                if (draftId != null) "Der gespeicherte Entwurf bleibt unverändert" else "Die Nachricht wird gelöscht",
+                tint = Brand.Coral
+            ) { confirmDiscard = false; vm.pop() }
+        }
+    }
+    if (savingDraft) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
+            Column(Modifier.glass(RoundedCornerShape(28.dp), opacity = 1.4f).padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                MorphLoader(size = 44.dp)
+                Spacer(Modifier.size(12.dp))
+                Text("Entwurf wird gespeichert …", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
     }
     if (confirmNoSubject) {
         AlertDialog(

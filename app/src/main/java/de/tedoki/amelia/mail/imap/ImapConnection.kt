@@ -294,7 +294,7 @@ class ImapConnection(private val config: ServerConfig) : Closeable {
 
     fun fetchHeaders(uids: Collection<Long>): List<HeaderFetch> {
         if (uids.isEmpty()) return emptyList()
-        val fields = "DATE FROM TO CC REPLY-TO SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE LIST-UNSUBSCRIBE AUTHENTICATION-RESULTS"
+        val fields = "DATE FROM TO CC REPLY-TO SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE LIST-UNSUBSCRIBE AUTHENTICATION-RESULTS BCC"
         val result = mutableListOf<HeaderFetch>()
         command("UID FETCH ${uidSet(uids)} (UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS ($fields)])") { r ->
             val data = r.fetchData()?.second ?: return@command
@@ -391,6 +391,13 @@ class ImapConnection(private val config: ServerConfig) : Closeable {
         val r = readTagged(tag)
         if (!r.ok) throw ImapCommandException("Ablegen in „${ModifiedUtf7.decode(path)}“ fehlgeschlagen: ${r.text.substringAfter(' ').take(150)}")
         return Regex("\\[APPENDUID \\d+ (\\d+)\\]", RegexOption.IGNORE_CASE).find(r.text)?.groupValues?.get(1)?.toLongOrNull()
+    }
+
+    /** Legt einen Ordner an (und abonniert ihn). */
+    fun createFolder(path: String): Boolean {
+        val r = command("CREATE ${quote(ModifiedUtf7.encode(path))}", allowFail = true)
+        if (r.ok) command("SUBSCRIBE ${quote(ModifiedUtf7.encode(path))}", allowFail = true)
+        return r.ok
     }
 
     fun noop() {

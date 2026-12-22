@@ -89,6 +89,7 @@ data class Folder(
         fun idFor(accountId: Long, path: String) = "$accountId:$path"
         const val LOCAL_TRASH = "#trash"
         const val LOCAL_SENT = "#sent"
+        const val LOCAL_DRAFTS = "#drafts"
     }
 }
 
@@ -143,7 +144,8 @@ data class Message(
     val snoozedUntil: Long = 0,
     val listUnsubscribe: String = "",
     /** Absenderprüfung des eigenen Servers: "pass", "fail" oder "". */
-    val authResult: String = ""
+    val authResult: String = "",
+    val bccList: String = ""
 )
 
 val Message.senderDisplay: String get() = fromName.ifBlank { fromEmail.ifBlank { "Unbekannt" } }
@@ -282,6 +284,9 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE id = :id")
     suspend fun get(id: Long): Message?
 
+    @Query("SELECT * FROM messages WHERE accountId = :accountId AND messageId = :messageId AND messageId != '' LIMIT 1")
+    suspend fun byMessageId(accountId: Long, messageId: String): Message?
+
     @Query("SELECT * FROM messages WHERE id IN (:ids)")
     suspend fun getMany(ids: Collection<Long>): List<Message>
 
@@ -360,7 +365,7 @@ interface MessageDao {
     suspend fun contacts(q: String): List<Contact>
 }
 
-@Database(entities = [Account::class, Folder::class, Message::class], version = 2, exportSchema = false)
+@Database(entities = [Account::class, Folder::class, Message::class], version = 3, exportSchema = false)
 abstract class AmeliaDatabase : RoomDatabase() {
     abstract fun accounts(): AccountDao
     abstract fun folders(): FolderDao
@@ -371,6 +376,13 @@ abstract class AmeliaDatabase : RoomDatabase() {
         private var instance: AmeliaDatabase? = null
 
         /** Version 2: Zertifikate, Identitäten, Benachrichtigung je Konto, Absenderprüfung. */
+        /** Version 3: Bcc-Empfänger (für Entwürfe). */
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN bccList TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE accounts ADD COLUMN pinnedCerts TEXT NOT NULL DEFAULT ''")
@@ -382,7 +394,7 @@ abstract class AmeliaDatabase : RoomDatabase() {
 
         fun get(context: Context): AmeliaDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, AmeliaDatabase::class.java, "amelia2.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .fallbackToDestructiveMigration(true)
                 .build()
                 .also { instance = it }

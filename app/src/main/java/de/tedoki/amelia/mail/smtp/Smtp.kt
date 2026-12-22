@@ -175,13 +175,14 @@ data class OutgoingMessage(
 /** Baut eine standardkonforme MIME-Nachricht (UTF-8, quoted-printable, Base64-Anhänge). */
 object MessageBuilder {
 
-    fun build(msg: OutgoingMessage): ByteArray {
+    fun build(msg: OutgoingMessage, includeBcc: Boolean = false): ByteArray {
         val sb = StringBuilder()
         val dateFormat = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss Z", Locale.US)
         header(sb, "Date", dateFormat.format(msg.date))
         header(sb, "From", formatAddress(msg.from))
         if (msg.to.isNotEmpty()) header(sb, "To", msg.to.joinToString(", ") { formatAddress(it) })
         if (msg.cc.isNotEmpty()) header(sb, "Cc", msg.cc.joinToString(", ") { formatAddress(it) })
+        if (includeBcc && msg.bcc.isNotEmpty()) header(sb, "Bcc", msg.bcc.joinToString(", ") { formatAddress(it) })
         header(sb, "Subject", encodeWord(msg.subject))
         header(sb, "Message-ID", msg.messageId)
         msg.inReplyTo?.takeIf { it.isNotBlank() }?.let { header(sb, "In-Reply-To", it) }

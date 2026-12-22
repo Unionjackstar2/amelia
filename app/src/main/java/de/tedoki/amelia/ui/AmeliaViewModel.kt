@@ -46,7 +46,7 @@ import kotlinx.coroutines.launch
 
 enum class MainMode { DESK, INBOX }
 
-enum class ComposeMode { NEW, REPLY, REPLY_ALL, FORWARD }
+enum class ComposeMode { NEW, REPLY, REPLY_ALL, FORWARD, DRAFT }
 
 data class ComposeArgs(val mode: ComposeMode = ComposeMode.NEW, val sourceId: Long? = null, val to: String? = null)
 
@@ -59,7 +59,10 @@ data class ComposeInit(
     val attachments: List<DraftAttachment>,
     val replyToId: Long?,
     /** Gewählte Absenderadresse (Identität). */
-    val fromEmail: String = ""
+    val fromEmail: String = "",
+    val bcc: String = "",
+    /** Gespeicherter Entwurf, der gerade weiterbearbeitet wird. */
+    val draftId: Long? = null
 )
 
 sealed interface Screen {
@@ -246,6 +249,10 @@ class AmeliaViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------- Aktionen
 
     fun open(message: Message) {
+        if (folders.value.firstOrNull { it.id == message.folderId }?.role == FolderRole.DRAFTS) {
+            push(Screen.Compose(ComposeArgs(ComposeMode.DRAFT, message.id)))
+            return
+        }
         push(Screen.Detail(message.id))
         Notifier.cancel(getApplication<Application>(), message.id)
         if (!message.seen) setSeen(listOf(message.id), true)
@@ -418,6 +425,17 @@ class AmeliaViewModel(app: Application) : AndroidViewModel(app) {
             return ComposeInit(account.id, args.to.orEmpty(), "", "", signature, emptyList(), null)
         }
         val content = runCatching { repo.content(source.id) }.getOrNull()
+        if (args.mode == ComposeMode.DRAFT) {
+            val text = content?.text ?: content?.html?.let { MimeUtil.htmlToText(it) } ?: source.preview
+            val atts = content?.attachments?.map {
+                DraftAttachment(it.name, it.mimeType, it.size, sourceMessageId = source.id, sourceSection = it.section)
+            } ?: emptyList()
+            fun list(raw: String) = MimeUtil.parseAddressList(raw).joinToString(", ") { it.toString() }
+            return ComposeInit(
+                account.id, list(source.toList), list(source.ccList), source.subject, text, atts,
+                repo.replyOriginalOf(source)?.id, source.fromEmail, list(source.bccList), source.id
+            )
+        }
         val originalText = content?.text ?: content?.html?.let { MimeUtil.htmlToText(it) } ?: source.preview
         val own = accs.flatMap { a -> a.identityList().map { it.email.lowercase() } }.toSet()
         // Antwort von der Adresse, an die die Mail ging (z. B. ein Alias)
@@ -470,6 +488,15 @@ class AmeliaViewModel(app: Application) : AndroidViewModel(app) {
             prefix.startsWith("Re") && isReply -> s
             prefix.startsWith("Fwd") && isForward -> s
             else -> prefix + s
+        }
+    }
+
+    /** Speichert den Entwurf beim Mailanbieter. [onDone] erhält eine Fehlermeldung oder null. */
+    fun saveDraft(draft: Draft, onDone: (String?) -> Unit) {
+        viewModelScope.launch {
+            val result = repo.saveDraft(draft)
+            if (result == null) toast("Entwurf gespeichert")
+            onDone(result)
         }
     }
 
