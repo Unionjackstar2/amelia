@@ -150,23 +150,47 @@ object VCard {
         return all.joinToString("\r\n") { fold(it) } + "\r\n"
     }
 
-    /** Ersetzt die bearbeitbaren Felder, lässt Foto, Adresse, Geburtstag usw. unangetastet. */
+    /**
+     * Übernimmt nur, was sich geändert hat. Unveränderte Zeilen bleiben wörtlich stehen
+     * (z. B. „mobil“/„Arbeit“ bei Telefonnummern), ebenso Foto, Adresse, Geburtstag usw.
+     */
     fun update(raw: String, input: ContactInput): String {
-        val replaced = setOf("FN", "N", "EMAIL", "TEL", "ORG", "NOTE")
+        val old = parse(raw, "", "", "") ?: return build(newUid(), input)
+        val nameChanged = old.given != input.given || old.family != input.family
+        val mailsLeft = input.emails.map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        val phonesLeft = input.phones.map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        val orgChanged = old.org.trim() != input.org.trim()
+        val noteChanged = old.note.trim() != input.note.trim()
         val out = ArrayList<String>()
-        var inserted = false
         for (line in unfold(raw).filter { it.isNotEmpty() }) {
             val l = parseLine(line)
-            if (l != null && l.name == "END" && l.value.equals("VCARD", true) && !inserted) {
-                out += contactLines(input)
-                inserted = true
-                out += line
-                continue
+            when (l?.name) {
+                "FN" -> if (!nameChanged) out += line
+                "N" -> if (!nameChanged) {
+                    out += line
+                } else {
+                    // Weitere Vornamen, Titel und Zusätze erhalten
+                    val rest = splitStructured(l.value).drop(2)
+                    out += "N:" + (listOf(input.family, input.given) + List(3) { rest.getOrElse(it) { "" } }).joinToString(";") { esc(it) }
+                }
+                "EMAIL" -> if (mailsLeft.remove(unescape(l.value).trim().removePrefix("mailto:"))) out += line
+                "TEL" -> if (phonesLeft.remove(unescape(l.value).trim().removePrefix("tel:"))) out += line
+                "ORG" -> if (!orgChanged) out += line
+                "NOTE" -> if (!noteChanged) out += line
+                "END" -> {
+                    if (nameChanged) {
+                        out += "FN:${esc(input.displayName)}"
+                        if (out.none { it.startsWith("N:") }) out += "N:${esc(input.family)};${esc(input.given)};;;"
+                    }
+                    mailsLeft.forEach { out += "EMAIL;TYPE=INTERNET:${esc(it)}" }
+                    phonesLeft.forEach { out += "TEL:${esc(it)}" }
+                    if (orgChanged && input.org.isNotBlank()) out += "ORG:${esc(input.org)}"
+                    if (noteChanged && input.note.isNotBlank()) out += "NOTE:${esc(input.note)}"
+                    out += line
+                }
+                else -> out += line
             }
-            if (l != null && l.name in replaced) continue
-            out += line
         }
-        if (!inserted) return build(newUid(), input)
         return out.joinToString("\r\n") { fold(it) } + "\r\n"
     }
 }

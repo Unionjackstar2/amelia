@@ -10,12 +10,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,8 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ChevronLeft
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Email
@@ -52,16 +48,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.tedoki.amelia.data.DavState
-import de.tedoki.amelia.data.db.Account
 import de.tedoki.amelia.mail.dav.CalEvent
 import de.tedoki.amelia.mail.dav.ContactInput
 import de.tedoki.amelia.mail.dav.DavCollection
@@ -97,12 +95,6 @@ private fun DavTopBar(title: String, onBack: () -> Unit, actions: @Composable ()
         actions()
     }
 }
-
-private fun startOfDay(ms: Long): Long = java.util.Calendar.getInstance().apply {
-    timeInMillis = ms
-    set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
-    set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
-}.timeInMillis
 
 private fun pickDate(context: Context, current: Long, onPicked: (Long) -> Unit) {
     val c = java.util.Calendar.getInstance().apply { timeInMillis = current }
@@ -140,10 +132,10 @@ fun CalendarScreen(vm: AmeliaViewModel) {
     val calendars by vm.dav.calendars.collectAsState()
     val scope = rememberCoroutineScope()
     var past by remember { mutableStateOf(false) }
-    var mode by remember { mutableStateOf(CalMode.LIST) }
+    var mode by rememberSaveable { mutableStateOf(CalMode.LIST) }
     var anchor by remember { mutableStateOf(startOfDay(System.currentTimeMillis())) }
     var editing by remember { mutableStateOf<CalEvent?>(null) }
-    var creating by remember { mutableStateOf(false) }
+    var creating by remember { mutableStateOf<Long?>(null) }
     val loading = status.values.any { it.state == DavState.LOADING }
 
     LaunchedEffect(Unit) { vm.dav.refreshAll(5 * 60_000L) }
@@ -163,6 +155,13 @@ fun CalendarScreen(vm: AmeliaViewModel) {
         }
         out
     }
+
+    val fallback = MaterialTheme.colorScheme.primary
+    val calendarColor: (Long, String) -> Color = { accountId, url ->
+        (calendars.firstOrNull { it.first == accountId && it.second.url == url }?.second?.color
+            ?: accounts?.firstOrNull { it.id == accountId }?.color)?.let { Color(it) } ?: fallback
+    }
+    val colorOf: (CalEvent) -> Color = { calendarColor(it.accountId, it.calendarUrl) }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -195,7 +194,7 @@ fun CalendarScreen(vm: AmeliaViewModel) {
                         loading -> "Wird geladen …"
                         calendars.isEmpty() && problem != null -> problem.message
                         calendars.isEmpty() -> "Wenn dein Mail-Anbieter Kalender anbietet (z. B. Posteo oder mailbox.org), erscheinen sie hier automatisch. Unter Einstellungen → Kalender & Kontakte lässt sich das prüfen."
-                        past -> "In den letzten 30 Tagen gab es keine Termine."
+                        past -> "Im letzten Jahr gab es keine Termine."
                         else -> "Tippe auf „Termin“, um einen neuen anzulegen."
                     },
                     Modifier.padding(top = 40.dp)
@@ -210,7 +209,7 @@ fun CalendarScreen(vm: AmeliaViewModel) {
                             )
                         } else {
                             val e = row as CalEvent
-                            EventRow(e, accounts?.firstOrNull { it.id == e.accountId }?.color) { editing = e }
+                            EventRow(e, colorOf(e).toArgb()) { editing = e }
                         }
                     }
                 }
@@ -223,176 +222,50 @@ fun CalendarScreen(vm: AmeliaViewModel) {
                     Modifier.padding(top = 40.dp)
                 )
             } else if (mode == CalMode.MONTH) {
-                MonthView(events, accounts, anchor, { anchor = it }) { editing = it }
+                MonthGrid(events, colorOf, anchor, { anchor = it }) { day ->
+                    anchor = day
+                    mode = CalMode.DAYS5
+                }
             } else {
-                DaysView(events, accounts, anchor, if (mode == CalMode.DAYS5) 5 else 7, { anchor = it }) { editing = it }
+                TimeGrid(events, colorOf, anchor, if (mode == CalMode.DAYS5) 5 else 7, { anchor = it }, { editing = it }) { creating = it }
             }
-        }
-        if (calendars.isNotEmpty()) {
-            MorphFab(
-                Icons.Outlined.Add, "Termin",
-                Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp)
-            ) { creating = true }
-        }
-    }
-
-    if (creating) EventEditor(vm, null) { creating = false }
-    editing?.let { e -> EventEditor(vm, e) { editing = null } }
-}
-
-private enum class CalMode { LIST, DAYS5, DAYS7, MONTH }
-
-private fun addDays(ms: Long, n: Int): Long = java.util.Calendar.getInstance().apply {
-    timeInMillis = ms; add(java.util.Calendar.DAY_OF_YEAR, n)
-}.timeInMillis
-
-private fun addMonths(ms: Long, n: Int): Long = java.util.Calendar.getInstance().apply {
-    timeInMillis = ms; set(java.util.Calendar.DAY_OF_MONTH, 1); add(java.util.Calendar.MONTH, n)
-}.timeInMillis
-
-private fun eventsOn(events: List<CalEvent>, day: Long): List<CalEvent> {
-    val end = addDays(day, 1)
-    return events.filter { (it.start < end && it.end > day) || (it.start == it.end && it.start >= day && it.start < end) }
-        .sortedWith(compareBy({ !it.allDay }, { it.start }))
-}
-
-private val rangeFormat = SimpleDateFormat("d. MMM", Locale.GERMANY)
-private val monthFormat = SimpleDateFormat("MMMM yyyy", Locale.GERMANY)
-private val weekdayFormat = SimpleDateFormat("EEEE, d. MMMM", Locale.GERMANY)
-
-@Composable
-private fun NavRow(title: String, onPrev: () -> Unit, onToday: () -> Unit, onNext: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        GlassIconButton(Icons.Outlined.ChevronLeft, "Zurück", size = 40.dp, onClick = onPrev)
-        Text(
-            title, style = MaterialTheme.typography.titleMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable(onClick = onToday).padding(vertical = 8.dp)
-        )
-        GlassIconButton(Icons.Outlined.ChevronRight, "Weiter", size = 40.dp, onClick = onNext)
-    }
-}
-
-@Composable
-private fun ColumnScope.DaysView(
-    events: List<CalEvent>, accounts: List<Account>?, anchor: Long, count: Int,
-    setAnchor: (Long) -> Unit, onOpen: (CalEvent) -> Unit
-) {
-    val today = startOfDay(System.currentTimeMillis())
-    // Wochenansicht beginnt am Montag, 5-Tage-Ansicht am gewählten Tag
-    val first = if (count == 7) java.util.Calendar.getInstance().apply {
-        timeInMillis = anchor
-        val back = (get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7
-        add(java.util.Calendar.DAY_OF_YEAR, -back)
-    }.timeInMillis else anchor
-    val days = (0 until count).map { addDays(first, it) }
-    NavRow(
-        rangeFormat.format(Date(days.first())) + " – " + rangeFormat.format(Date(days.last())),
-        { setAnchor(addDays(anchor, -count)) }, { setAnchor(today) }, { setAnchor(addDays(anchor, count)) }
-    )
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).navigationBarsPadding().padding(bottom = 90.dp)) {
-        days.forEach { d ->
-            val list = eventsOn(events, d)
-            Text(
-                weekdayFormat.format(Date(d)),
-                style = MaterialTheme.typography.titleSmall,
-                color = if (d == today) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = if (d == today) FontWeight.Bold else FontWeight.Normal,
-                modifier = Modifier.padding(start = 8.dp, top = 14.dp, bottom = 4.dp)
-            )
-            if (list.isEmpty()) {
-                Text("–", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 8.dp))
-            } else {
-                list.forEach { e -> EventRow(e, accounts?.firstOrNull { it.id == e.accountId }?.color) { onOpen(e) } }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ColumnScope.MonthView(
-    events: List<CalEvent>, accounts: List<Account>?, anchor: Long,
-    setAnchor: (Long) -> Unit, onOpen: (CalEvent) -> Unit
-) {
-    val today = startOfDay(System.currentTimeMillis())
-    var selected by remember { mutableStateOf(today) }
-    val monthStart = java.util.Calendar.getInstance().apply {
-        timeInMillis = anchor; set(java.util.Calendar.DAY_OF_MONTH, 1)
-        set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
-    }
-    val month = monthStart.get(java.util.Calendar.MONTH)
-    val offset = (monthStart.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7
-    val gridStart = addDays(monthStart.timeInMillis, -offset)
-    val weeks = run {
-        val len = monthStart.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
-        (offset + len + 6) / 7
-    }
-    NavRow(
-        monthFormat.format(Date(monthStart.timeInMillis)),
-        { setAnchor(addMonths(anchor, -1)) },
-        { setAnchor(today); selected = today },
-        { setAnchor(addMonths(anchor, 1)) }
-    )
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).navigationBarsPadding().padding(bottom = 90.dp)) {
-        Row(Modifier.fillMaxWidth()) {
-            listOf("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So").forEach {
-                Text(
-                    it, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-            }
-        }
-        for (w in 0 until weeks) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                for (i in 0 until 7) {
-                    val day = addDays(gridStart, w * 7 + i)
-                    val cal = java.util.Calendar.getInstance().apply { timeInMillis = day }
-                    val inMonth = cal.get(java.util.Calendar.MONTH) == month
-                    val count = eventsOn(events, day).size
-                    val isSel = day == selected
-                    Column(
-                        Modifier.weight(1f).height(52.dp).padding(2.dp).clip(RoundedCornerShape(14.dp))
-                            .background(
-                                when {
-                                    isSel -> MaterialTheme.colorScheme.primary
-                                    day == today -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                    else -> androidx.compose.ui.graphics.Color.Transparent
-                                }
-                            )
-                            .clickable { selected = day },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            cal.get(java.util.Calendar.DAY_OF_MONTH).toString(),
-                            color = when {
-                                isSel -> MaterialTheme.colorScheme.onPrimary
-                                inMonth -> MaterialTheme.colorScheme.onSurface
-                                else -> MaterialTheme.colorScheme.outline
-                            },
-                            fontWeight = if (day == today) FontWeight.Bold else FontWeight.Normal
-                        )
-                        Row(Modifier.height(8.dp), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                            repeat(minOf(count, 3)) {
-                                Box(
-                                    Modifier.size(5.dp).clip(CircleShape).background(
-                                        if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
-                                    )
-                                )
-                            }
+            if (mode != CalMode.LIST && calendars.isNotEmpty()) {
+                // Welche Farbe zu welchem Kalender gehört
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp).navigationBarsPadding(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    calendars.forEach { (accountId, cal) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(calendarColor(accountId, cal.url)))
+                            Spacer(Modifier.width(6.dp))
+                            Text(cal.name, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                         }
                     }
                 }
             }
         }
-        Text(
-            weekdayFormat.format(Date(selected)), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 8.dp, top = 16.dp, bottom = 4.dp)
-        )
-        val list = eventsOn(events, selected)
-        if (list.isEmpty()) Text("Keine Termine", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 8.dp))
-        list.forEach { e -> EventRow(e, accounts?.firstOrNull { it.id == e.accountId }?.color) { onOpen(e) } }
+        if (calendars.isNotEmpty()) {
+            MorphFab(
+                Icons.Outlined.Add, if (mode == CalMode.LIST) "Termin" else null,
+                Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
+                    .padding(end = 20.dp, bottom = if (mode == CalMode.LIST) 20.dp else 52.dp)
+            ) { creating = nextFullHour() }
+        }
     }
+
+    creating?.let { start -> EventEditor(vm, null, start) { creating = null } }
+    editing?.let { e -> EventEditor(vm, e, e.start) { editing = null } }
 }
+
+private enum class CalMode { LIST, DAYS5, DAYS7, MONTH }
+
+private fun nextFullHour(): Long = java.util.Calendar.getInstance().apply {
+    add(java.util.Calendar.HOUR_OF_DAY, 1)
+    set(java.util.Calendar.MINUTE, 0)
+    set(java.util.Calendar.SECOND, 0)
+    set(java.util.Calendar.MILLISECOND, 0)
+}.timeInMillis
 
 @Composable
 private fun EventRow(e: CalEvent, color: Int?, onClick: () -> Unit) {
@@ -417,7 +290,7 @@ private fun EventRow(e: CalEvent, color: Int?, onClick: () -> Unit) {
 }
 
 @Composable
-private fun EventEditor(vm: AmeliaViewModel, existing: CalEvent?, onDismiss: () -> Unit) {
+private fun EventEditor(vm: AmeliaViewModel, existing: CalEvent?, initialStart: Long, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val calendars by vm.dav.calendars.collectAsState()
@@ -432,11 +305,7 @@ private fun EventEditor(vm: AmeliaViewModel, existing: CalEvent?, onDismiss: () 
     var location by remember { mutableStateOf(existing?.location.orEmpty()) }
     var notes by remember { mutableStateOf(existing?.description.orEmpty()) }
     var allDay by remember { mutableStateOf(existing?.allDay ?: false) }
-    val firstStart = remember {
-        existing?.start ?: java.util.Calendar.getInstance().apply {
-            add(java.util.Calendar.HOUR_OF_DAY, 1); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
-        }.timeInMillis
-    }
+    val firstStart = existing?.start ?: initialStart
     var start by remember { mutableStateOf(firstStart) }
     var end by remember {
         mutableStateOf(

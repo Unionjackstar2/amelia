@@ -100,14 +100,15 @@ class DavRepository private constructor(private val context: Context) {
 
     private fun file(id: Long) = File(dir, "$id.json")
 
-    private fun colToJson(c: DavCollection) = JSONObject().put("url", c.url).put("name", c.name).put("kind", c.kind.name)
-    private fun colFromJson(o: JSONObject) = DavCollection(o.getString("url"), o.getString("name"), CollectionKind.valueOf(o.getString("kind")))
+    private fun colToJson(c: DavCollection) = JSONObject().put("url", c.url).put("name", c.name).put("kind", c.kind.name).put("color", c.color ?: JSONObject.NULL)
+    private fun colFromJson(o: JSONObject) = DavCollection(o.getString("url"), o.getString("name"), CollectionKind.valueOf(o.getString("kind")), if (o.isNull("color")) null else o.getInt("color"))
     private fun resToJson(r: DavResource) = JSONObject().put("href", r.href).put("etag", r.etag).put("col", r.collection).put("raw", r.raw)
     private fun resFromJson(o: JSONObject) = DavResource(o.getString("href"), o.optString("etag"), o.getString("col"), o.getString("raw"))
 
     private fun save(id: Long, d: AccountDav) {
         try {
             val o = JSONObject()
+            o.put("version", CACHE_VERSION)
             o.put("lastSync", d.lastSync)
             o.put("calendars", JSONArray(d.calendars.map { colToJson(it) }))
             o.put("books", JSONArray(d.books.map { colToJson(it) }))
@@ -127,6 +128,7 @@ class DavRepository private constructor(private val context: Context) {
             val id = f.name.removeSuffix(".json").toLongOrNull() ?: continue
             try {
                 val o = JSONObject(f.readText())
+                if (o.optInt("version") != CACHE_VERSION) { f.delete(); continue }
                 fun <T> list(key: String, make: (JSONObject) -> T): List<T> {
                     val arr = o.optJSONArray(key) ?: return emptyList()
                     return (0 until arr.length()).map { make(arr.getJSONObject(it)) }
@@ -149,8 +151,8 @@ class DavRepository private constructor(private val context: Context) {
     /** Wandelt die zwischengespeicherten Dateien in Termine/Kontakte um. */
     private fun publish() {
         val now = System.currentTimeMillis()
-        val from = now - 31L * 86_400_000
-        val to = now + 400L * 86_400_000
+        val from = now - PAST_MS
+        val to = now + FUTURE_MS
         val events = ArrayList<CalEvent>()
         val contacts = ArrayList<DavContact>()
         val cals = ArrayList<Pair<Long, DavCollection>>()
@@ -183,24 +185,43 @@ class DavRepository private constructor(private val context: Context) {
 
     // ---------------------------------------------------------------- Abgleich
 
-    private fun startUrls(a: Account): List<String> {
-        val list = LinkedHashSet<String>()
-        val custom = customUrl(a.id).trim()
-        if (custom.isNotEmpty()) {
-            list += if (custom.startsWith("http", true)) custom else "https://$custom"
-        }
-        Providers.forEmail(a.email)?.davUrl?.let { list += it }
-        val domains = LinkedHashSet<String>()
-        a.email.substringAfter('@', "").takeIf { it.isNotBlank() }?.let { domains += it.lowercase(Locale.US) }
-        if (a.inHost.isNotBlank()) domains += MimeUtil.orgDomain(a.inHost)
-        for (d in domains) list += "https://$d/.well-known/caldav"
-        return list.toList()
+    private class Starts(val calendars: List<String>, val books: List<String>, val trusted: Set<String>) {
+        val domains: Set<String>
+            get() = (calendars + books).mapNotNull { hostDomain(it) }.toSet()
     }
 
-    private fun clientFor(a: Account): DavClient {
+    private fun startUrls(a: Account): Starts {
+        val cal = LinkedHashSet<String>()
+        val card = LinkedHashSet<String>()
+        val custom = customUrl(a.id).trim()
+        if (custom.isNotEmpty()) {
+            val url = if (custom.contains("://")) custom else "https://$custom"
+            cal += url
+            card += url
+        }
+        Providers.forEmail(a.email)?.let { p ->
+            p.davUrl?.let { cal += it }
+            (p.cardDavUrl ?: p.davUrl)?.let { card += it }
+        }
+        // Eigene Eingabe und bekannte Anbieter gelten als vertrauenswürdig, ebenso der Mailserver selbst
+        val trusted = (cal + card).mapNotNull { hostDomain(it) }.toMutableSet()
+        val domains = LinkedHashSet<String>()
+        if (a.inHost.isNotBlank()) {
+            domains += MimeUtil.orgDomain(a.inHost)
+            trusted += MimeUtil.orgDomain(a.inHost)
+        }
+        a.email.substringAfter('@', "").takeIf { it.isNotBlank() }?.let { domains += it.lowercase(Locale.US) }
+        for (d in domains) {
+            cal += "https://$d/.well-known/caldav"
+            card += "https://$d/.well-known/carddav"
+        }
+        return Starts(cal.toList(), card.toList(), trusted)
+    }
+
+    private fun clientFor(a: Account, starts: Starts = startUrls(a)): DavClient {
         val pw = CredentialVault.decrypt(a.passwordEnc)
             ?: throw MailException("Das gespeicherte Passwort ist nicht mehr lesbar. Bitte im Konto neu eingeben.", kind = MailException.Kind.AUTH)
-        return DavClient(DavHttp(a.inUser.ifBlank { a.email }, pw, a.pinnedSet))
+        return DavClient(DavHttp(a.inUser.ifBlank { a.email }, pw, starts.domains, starts.trusted, a.pinnedSet))
     }
 
     /** Gleicht ein Konto ab. Fehler werden als Status gemeldet, nicht geworfen. */
@@ -216,18 +237,19 @@ class DavRepository private constructor(private val context: Context) {
                 if (provider?.noDav == true && customUrl(accountId).isBlank()) {
                     setStatus(
                         accountId,
-                        DavStatus(DavState.NONE, "${provider.name} bietet keine offene Kalender- und Kontakt-Schnittstelle (CalDAV/CardDAV) an.")
+                        DavStatus(DavState.NONE, "${provider.name} gibt Kalender und Kontakte nicht mit Passwort-Anmeldung frei.")
                     )
                     return@withLock
                 }
-                val client = clientFor(a)
+                val starts = startUrls(a)
+                val client = clientFor(a, starts)
                 val old = cache[accountId]
                 var calendars = old?.calendars.orEmpty()
                 var books = old?.books.orEmpty()
-                if (calendars.isEmpty() && books.isEmpty()) {
-                    val found = client.discover(startUrls(a))
-                    calendars = found.calendars
-                    books = found.books
+                if (calendars.isEmpty() || books.isEmpty()) {
+                    val found = client.discover(starts.calendars, starts.books)
+                    calendars = found.calendars.ifEmpty { calendars }
+                    books = found.books.ifEmpty { books }
                 }
                 if (calendars.isEmpty() && books.isEmpty()) {
                     setStatus(
@@ -237,8 +259,8 @@ class DavRepository private constructor(private val context: Context) {
                     return@withLock
                 }
                 val now = System.currentTimeMillis()
-                val from = now - 31L * 86_400_000
-                val to = now + 400L * 86_400_000
+                val from = now - PAST_MS
+                val to = now + FUTURE_MS
                 val eventFiles = calendars.flatMap { client.listEvents(it, from, to) }
                 val contactFiles = books.flatMap { client.listContacts(it) }
                 val data = AccountDav(calendars, books, eventFiles, contactFiles, now)
@@ -328,6 +350,14 @@ class DavRepository private constructor(private val context: Context) {
     }
 
     companion object {
+        /** Geladener Zeitraum: ein Jahr zurück, zwei Jahre voraus. */
+        private const val PAST_MS = 366L * 86_400_000
+        private const val FUTURE_MS = 732L * 86_400_000
+        private const val CACHE_VERSION = 2
+
+        private fun hostDomain(url: String): String? =
+            try { java.net.URI(url).host?.let { MimeUtil.orgDomain(it) } } catch (_: Exception) { null }
+
         @Volatile private var instance: DavRepository? = null
         fun get(context: Context): DavRepository = instance ?: synchronized(this) {
             instance ?: DavRepository(context.applicationContext).also { instance = it }

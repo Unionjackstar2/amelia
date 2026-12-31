@@ -17,7 +17,9 @@ data class Provider(
     val hint: String? = null,
     /** Startadresse für Kalender und Kontakte (CalDAV/CardDAV), falls der Anbieter sie bietet. */
     val davUrl: String? = null,
-    /** Der Anbieter hat keine offene Kalender-/Kontakt-Schnittstelle. */
+    /** Abweichende Startadresse für Kontakte (CardDAV). */
+    val cardDavUrl: String? = null,
+    /** Kalender und Kontakte sind nicht mit Passwort-Anmeldung abrufbar. */
     val noDav: Boolean = false
 )
 
@@ -32,19 +34,19 @@ object Providers {
             "GMX", listOf("gmx.de", "gmx.net", "gmx.at", "gmx.ch", "gmx.com"),
             s("imap.gmx.net", 993, TLS), s("pop.gmx.net", 995, TLS), s("mail.gmx.net", 587, START),
             hint = "IMAP/POP3 muss im GMX-Webmailer unter Einstellungen → POP3/IMAP Abruf einmal erlaubt werden.",
-            noDav = true
+            davUrl = "https://caldav.gmx.net/", cardDavUrl = "https://carddav.gmx.net/"
         ),
         Provider(
             "WEB.DE", listOf("web.de"),
             s("imap.web.de", 993, TLS), s("pop3.web.de", 995, TLS), s("smtp.web.de", 587, START),
             hint = "IMAP/POP3 muss im WEB.DE-Webmailer unter Einstellungen → POP3/IMAP Abruf einmal erlaubt werden.",
-            noDav = true
+            davUrl = "https://caldav.web.de/", cardDavUrl = "https://carddav.web.de/"
         ),
         Provider(
             "T-Online", listOf("t-online.de", "magenta.de"),
             s("secureimap.t-online.de", 993, TLS), s("securepop.t-online.de", 995, TLS), s("securesmtp.t-online.de", 465, TLS),
             hint = "T-Online verlangt ein eigenes E-Mail-Passwort (nicht das Kundencenter-Passwort).",
-            noDav = true
+            davUrl = "https://spica.t-online.de/.well-known/caldav", cardDavUrl = "https://spica.t-online.de/.well-known/carddav"
         ),
         Provider(
             "Gmail", listOf("gmail.com", "googlemail.com"),

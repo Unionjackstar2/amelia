@@ -16,17 +16,22 @@ data class DavResponse(val status: Int, val headers: Map<String, String>, val bo
 /**
  * Kleiner HTTP/1.1-Client auf Basis des vorhandenen TLS-Sockets. Nötig, weil
  * HttpURLConnection die WebDAV-Methoden (PROPFIND, REPORT) nicht kennt.
- * Es werden ausschließlich https-Adressen akzeptiert; Zugangsdaten gehen nur an
- * Server derselben Anbieter-Domain.
+ * Es werden ausschließlich https-Adressen akzeptiert; Anfragen gehen nur an die
+ * Domains in [allowedDomains]. Nur bekannte Anbieter ([trustedDomains]) bekommen das Passwort
+ * sofort, alle anderen erst, wenn sie ausdrücklich eine Anmeldung verlangen.
  */
 class DavHttp(
     private val username: String,
     private val password: String,
+    private val allowedDomains: Set<String>,
+    private val trustedDomains: Set<String> = emptySet(),
     private val pinned: Set<String> = emptySet(),
     private val timeoutMs: Int = 30_000
 ) {
     private val auth = "Basic " + Base64.getEncoder().encodeToString("$username:$password".toByteArray(Charsets.UTF_8))
-    private var allowedDomain: String? = null
+    private val challenged = HashSet<String>()
+
+    fun isTrusted(host: String?): Boolean = host != null && MimeUtil.orgDomain(host) in trustedDomains
 
     fun request(
         method: String,
@@ -44,12 +49,20 @@ class DavHttp(
             }
             val host = uri.host ?: throw MailException("Ungültige Serveradresse.")
             val org = MimeUtil.orgDomain(host)
-            if (allowedDomain == null) allowedDomain = org
-            else if (allowedDomain != org) {
+            if (org !in allowedDomains) {
                 throw MailException("Der Server verweist auf einen fremden Anbieter ($host). Aus Sicherheitsgründen abgebrochen.", kind = MailException.Kind.TLS)
             }
             val port = if (uri.port > 0) uri.port else 443
-            val response = single(m, uri, host, port, headers, body)
+            var withAuth = org in trustedDomains || host in challenged
+            var response = single(m, uri, host, port, headers, body, withAuth)
+            if (response.status == 401 && !withAuth) {
+                challenged += host
+                withAuth = true
+                response = single(m, uri, host, port, headers, body, true)
+            }
+            if (response.status == 401) {
+                throw MailException("Anmeldung am Kalender-/Kontaktserver fehlgeschlagen. Zugangsdaten prüfen.", kind = MailException.Kind.AUTH)
+            }
             if (response.status in setOf(301, 302, 303, 307, 308)) {
                 val location = response.headers["location"] ?: return response
                 current = uri.resolve(location).toString()
@@ -63,7 +76,7 @@ class DavHttp(
 
     private fun single(
         method: String, uri: URI, host: String, port: Int,
-        headers: Map<String, String>, body: ByteArray?
+        headers: Map<String, String>, body: ByteArray?, withAuth: Boolean
     ): DavResponse {
         val socket = MailSocket(host, port, Security.SSL_TLS, pinned, connectTimeoutMs = timeoutMs, readTimeoutMs = timeoutMs)
         try {
@@ -74,7 +87,7 @@ class DavHttp(
             val head = StringBuilder()
             head.append("$method $path HTTP/1.1\r\n")
             head.append("Host: $hostHeader\r\n")
-            head.append("Authorization: $auth\r\n")
+            if (withAuth) head.append("Authorization: $auth\r\n")
             head.append("User-Agent: Amelia\r\n")
             head.append("Accept: */*\r\n")
             head.append("Connection: close\r\n")
@@ -102,9 +115,6 @@ class DavHttp(
                     socket.readExact(n)
                 }
                 else -> socket.readToEnd()
-            }
-            if (status == 401 || status == 403) {
-                throw MailException("Anmeldung am Kalender-/Kontaktserver fehlgeschlagen. Zugangsdaten prüfen.", kind = MailException.Kind.AUTH)
             }
             return DavResponse(status, responseHeaders, payload, uri.toString())
         } finally {

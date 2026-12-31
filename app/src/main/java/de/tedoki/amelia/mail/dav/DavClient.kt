@@ -12,7 +12,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 enum class CollectionKind { CALENDAR, ADDRESSBOOK }
 
-data class DavCollection(val url: String, val name: String, val kind: CollectionKind, val writable: Boolean = true)
+data class DavCollection(val url: String, val name: String, val kind: CollectionKind, val color: Int? = null)
 
 data class DavDiscovery(val calendars: List<DavCollection>, val books: List<DavCollection>)
 
@@ -110,7 +110,7 @@ class DavClient(private val http: DavHttp) {
     }
 
     private fun collections(homeUrl: String, kind: CollectionKind): List<DavCollection> {
-        val r = propfind(homeUrl, 1, "<d:resourcetype/><d:displayname/><c:supported-calendar-component-set/>")
+        val r = propfind(homeUrl, 1, "<d:resourcetype/><d:displayname/><c:supported-calendar-component-set/><a:calendar-color xmlns:a=\"http://apple.com/ns/ical/\"/>")
         if (!ok(r)) return emptyList()
         val wanted = if (kind == CollectionKind.CALENDAR) "calendar" else "addressbook"
         return parseMultistatus(r.body).mapNotNull { e ->
@@ -122,34 +122,57 @@ class DavClient(private val http: DavHttp) {
             }
             val url = resolve(r.url, e.href)
             val name = e.props["displayname"].orEmpty().ifBlank { url.trimEnd('/').substringAfterLast('/') }
-            DavCollection(url, name, kind)
+            DavCollection(url, name, kind, parseColor(e.props["calendar-color"]))
         }
     }
 
-    /** Probiert die Startadressen der Reihe nach durch und liefert, was der Server anbietet. */
-    fun discover(startUrls: List<String>): DavDiscovery {
-        var calendars: List<DavCollection> = emptyList()
-        var books: List<DavCollection> = emptyList()
+    /** Kalenderfarbe des Anbieters (#RRGGBB oder #RRGGBBAA) als deckender ARGB-Wert. */
+    internal fun parseColor(value: String?): Int? {
+        val hex = Regex("^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$").find(value?.trim().orEmpty())?.groupValues?.get(1) ?: return null
+        return hex.toInt(16) or (0xFF shl 24)
+    }
+
+    private class Search(val found: List<DavCollection>, val answered: Boolean, val error: Exception?)
+
+    private fun search(startUrls: List<String>, kind: CollectionKind): Search {
+        var answered = false
         var authError: MailException? = null
+        var otherError: Exception? = null
         for (start in startUrls) {
+            val host = URI(start).host
             try {
-                if (calendars.isEmpty()) {
-                    val s = if (start.endsWith("caldav") || start.endsWith("carddav")) start.substringBeforeLast('/') + "/caldav" else start
-                    home(s, CollectionKind.CALENDAR)?.let { calendars = collections(it, CollectionKind.CALENDAR) }
-                }
-                if (books.isEmpty()) {
-                    val s = if (start.endsWith("caldav") || start.endsWith("carddav")) start.substringBeforeLast('/') + "/carddav" else start
-                    home(s, CollectionKind.ADDRESSBOOK)?.let { books = collections(it, CollectionKind.ADDRESSBOOK) }
-                }
+                val home = home(start, kind)
+                answered = true
+                val list = home?.let { collections(it, kind) }.orEmpty()
+                if (list.isNotEmpty()) return Search(list, true, null)
             } catch (e: MailException) {
-                if (e.kind == MailException.Kind.AUTH) { authError = e; break }
-            } catch (_: Exception) {
-                // nächste Adresse versuchen
+                if (e.kind == MailException.Kind.AUTH) {
+                    authError = authError ?: e
+                    answered = true
+                    // Falsches Passwort beim bekannten Anbieter: nicht weiter durchprobieren
+                    if (http.isTrusted(host)) break
+                } else {
+                    otherError = otherError ?: e
+                }
+            } catch (e: Exception) {
+                otherError = otherError ?: e
             }
-            if (calendars.isNotEmpty() && books.isNotEmpty()) break
         }
-        if (calendars.isEmpty() && books.isEmpty() && authError != null) throw authError
-        return DavDiscovery(calendars, books)
+        return Search(emptyList(), answered, authError ?: otherError.takeIf { !answered })
+    }
+
+    /**
+     * Probiert die Startadressen der Reihe nach durch und liefert, was der Server anbietet.
+     * Wirft einen Fehler, wenn die Anmeldung scheitert oder gar kein Server erreichbar war,
+     * damit „offline“ nicht wie „kein Kalender vorhanden“ aussieht.
+     */
+    fun discover(calendarUrls: List<String>, bookUrls: List<String>): DavDiscovery {
+        val calendars = search(calendarUrls, CollectionKind.CALENDAR)
+        val books = search(bookUrls, CollectionKind.ADDRESSBOOK)
+        if (calendars.found.isEmpty() && books.found.isEmpty()) {
+            (calendars.error ?: books.error)?.let { throw it }
+        }
+        return DavDiscovery(calendars.found, books.found)
     }
 
     // ---------------------------------------------------------------- Lesen
