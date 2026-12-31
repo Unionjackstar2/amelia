@@ -29,6 +29,7 @@ class DavHttp(
     private val timeoutMs: Int = 30_000
 ) {
     private val auth = "Basic " + Base64.getEncoder().encodeToString("$username:$password".toByteArray(Charsets.UTF_8))
+    private val hasLogin = username.isNotEmpty()
     private val challenged = HashSet<String>()
 
     fun isTrusted(host: String?): Boolean = host != null && MimeUtil.orgDomain(host) in trustedDomains
@@ -53,9 +54,9 @@ class DavHttp(
                 throw MailException("Der Server verweist auf einen fremden Anbieter ($host). Aus Sicherheitsgründen abgebrochen.", kind = MailException.Kind.TLS)
             }
             val port = if (uri.port > 0) uri.port else 443
-            var withAuth = org in trustedDomains || host in challenged
+            var withAuth = hasLogin && (org in trustedDomains || host in challenged)
             var response = single(m, uri, host, port, headers, body, withAuth)
-            if (response.status == 401 && !withAuth) {
+            if (response.status == 401 && !withAuth && hasLogin) {
                 challenged += host
                 withAuth = true
                 response = single(m, uri, host, port, headers, body, true)

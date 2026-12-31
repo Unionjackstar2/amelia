@@ -12,7 +12,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 enum class CollectionKind { CALENDAR, ADDRESSBOOK }
 
-data class DavCollection(val url: String, val name: String, val kind: CollectionKind, val color: Int? = null)
+data class DavCollection(val url: String, val name: String, val kind: CollectionKind, val color: Int? = null, val writable: Boolean = true)
 
 data class DavDiscovery(val calendars: List<DavCollection>, val books: List<DavCollection>)
 
@@ -63,6 +63,8 @@ class DavClient(private val http: DavHttp) {
                         val prop = children(child).firstOrNull { local(it) == "prop" } ?: continue
                         for (p in children(prop)) {
                             props[local(p)] = when (local(p)) {
+                                "current-user-privilege-set" ->
+                                    children(p).flatMap { children(it) }.joinToString(",") { local(it) }
                                 "resourcetype" -> children(p).joinToString(",") { local(it) }
                                 "supported-calendar-component-set" ->
                                     children(p).filter { local(it) == "comp" }.joinToString(",") { it.getAttribute("name").uppercase(Locale.US) }
@@ -110,7 +112,7 @@ class DavClient(private val http: DavHttp) {
     }
 
     private fun collections(homeUrl: String, kind: CollectionKind): List<DavCollection> {
-        val r = propfind(homeUrl, 1, "<d:resourcetype/><d:displayname/><c:supported-calendar-component-set/><a:calendar-color xmlns:a=\"http://apple.com/ns/ical/\"/>")
+        val r = propfind(homeUrl, 1, "<d:resourcetype/><d:displayname/><d:current-user-privilege-set/><c:supported-calendar-component-set/><a:calendar-color xmlns:a=\"http://apple.com/ns/ical/\"/>")
         if (!ok(r)) return emptyList()
         val wanted = if (kind == CollectionKind.CALENDAR) "calendar" else "addressbook"
         return parseMultistatus(r.body).mapNotNull { e ->
@@ -121,8 +123,13 @@ class DavClient(private val http: DavHttp) {
                 if (comps.isNotEmpty() && "VEVENT" !in comps) return@mapNotNull null
             }
             val url = resolve(r.url, e.href)
+            // Automatische Liste „Kürzlich kontaktiert“ der Nextcloud: nur Dubletten
+            if ("z-app-generated--contactsinteraction" in url) return@mapNotNull null
+            // Freigegebene Kalender oder der Geburtstagskalender sind oft nur lesbar
+            val rights = e.props["current-user-privilege-set"]?.split(',')?.filter { it.isNotEmpty() }.orEmpty()
+            val writable = rights.isEmpty() || rights.any { it in setOf("all", "write", "write-content", "bind") }
             val name = e.props["displayname"].orEmpty().ifBlank { url.trimEnd('/').substringAfterLast('/') }
-            DavCollection(url, name, kind, parseColor(e.props["calendar-color"]))
+            DavCollection(url, name, kind, parseColor(e.props["calendar-color"]), writable)
         }
     }
 
@@ -143,7 +150,8 @@ class DavClient(private val http: DavHttp) {
             try {
                 val home = home(start, kind)
                 answered = true
-                val list = home?.let { collections(it, kind) }.orEmpty()
+                // Wer die Adresse eines einzelnen Kalenders einträgt, bekommt genau diesen
+                val list = home?.let { collections(it, kind) }.orEmpty().ifEmpty { collections(start, kind) }
                 if (list.isNotEmpty()) return Search(list, true, null)
             } catch (e: MailException) {
                 if (e.kind == MailException.Kind.AUTH) {

@@ -93,6 +93,12 @@ private fun DavTopBar(title: String, onBack: () -> Unit, actions: @Composable ()
     }
 }
 
+/** Führt von der leeren Ansicht direkt zum Verbinden eines Servers. */
+@Composable
+private fun ConnectButton(vm: AmeliaViewModel) {
+    Pill("Nextcloud oder Server verbinden", true) { vm.push(Screen.DavAccountEditor(null)) }
+}
+
 internal fun pickDate(context: Context, current: Long, onPicked: (Long) -> Unit) {
     val c = java.util.Calendar.getInstance().apply { timeInMillis = current }
     DatePickerDialog(
@@ -125,7 +131,7 @@ internal fun pickTime(context: Context, current: Long, onPicked: (Long) -> Unit)
 fun CalendarScreen(vm: AmeliaViewModel) {
     val events by vm.dav.events.collectAsState()
     val status by vm.dav.status.collectAsState()
-    val accounts by vm.accounts.collectAsState()
+    val accounts by vm.davSources.collectAsState()
     val calendars by vm.dav.calendars.collectAsState()
     val scope = rememberCoroutineScope()
     var past by remember { mutableStateOf(false) }
@@ -164,7 +170,7 @@ fun CalendarScreen(vm: AmeliaViewModel) {
     val fallback = MaterialTheme.colorScheme.primary
     val calendarColor: (Long, String) -> Color = { accountId, url ->
         (calendars.firstOrNull { it.first == accountId && it.second.url == url }?.second?.color
-            ?: accounts?.firstOrNull { it.id == accountId }?.color)?.let { Color(it) } ?: fallback
+            ?: accounts.firstOrNull { it.id == accountId }?.color)?.let { Color(it) } ?: fallback
     }
     val colorOf: (CalEvent) -> Color = { calendarColor(it.accountId, it.calendarUrl) }
 
@@ -199,7 +205,8 @@ fun CalendarScreen(vm: AmeliaViewModel) {
                         past -> "Im letzten Jahr gab es keine Termine."
                         else -> "Tippe auf „Termin“, um einen neuen anzulegen."
                     },
-                    Modifier.padding(top = 40.dp)
+                    Modifier.padding(top = 40.dp),
+                    action = if (calendars.isEmpty()) ({ ConnectButton(vm) }) else null
                 )
             } else {
                 LazyColumn(Modifier.weight(1f).padding(horizontal = 14.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 110.dp)) {
@@ -221,7 +228,8 @@ fun CalendarScreen(vm: AmeliaViewModel) {
                     Icons.Outlined.CalendarMonth, "Kein Kalender verbunden",
                     status.values.firstOrNull { it.state == DavState.ERROR || it.state == DavState.NONE }?.message
                         ?: "Wenn dein Mail-Anbieter Kalender anbietet, erscheinen sie hier automatisch.",
-                    Modifier.padding(top = 40.dp)
+                    Modifier.padding(top = 40.dp),
+                    action = if (calendars.isEmpty()) ({ ConnectButton(vm) }) else null
                 )
             } else if (mode == CalMode.MONTH) {
                 MonthGrid(events, colorOf, anchor, { anchor = it }) { day ->
@@ -229,7 +237,7 @@ fun CalendarScreen(vm: AmeliaViewModel) {
                     dayFromMonth = true
                 }
             } else {
-                TimeGrid(events, colorOf, anchor, if (mode == CalMode.DAYS5) 5 else 7, { anchor = it }, { showing = it }, { creating = it }, hourHeight) { vm.settings.setCalendarHourHeight(it) }
+                TimeGrid(events, colorOf, anchor, if (mode == CalMode.DAYS5) 5 else 7, { anchor = it }, { showing = it }, { if (calendars.any { c -> c.second.writable }) creating = it }, hourHeight) { vm.settings.setCalendarHourHeight(it) }
             }
             if (mode != CalMode.LIST && calendars.isNotEmpty()) {
                 // Welche Farbe zu welchem Kalender gehört
@@ -247,7 +255,7 @@ fun CalendarScreen(vm: AmeliaViewModel) {
                 }
             }
         }
-        if (calendars.isNotEmpty()) {
+        if (calendars.any { it.second.writable }) {
             MorphFab(
                 Icons.Outlined.Add, if (mode == CalMode.LIST) "Termin" else null,
                 Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
@@ -300,7 +308,7 @@ fun ContactsScreen(vm: AmeliaViewModel) {
     val contacts by vm.dav.contacts.collectAsState()
     val status by vm.dav.status.collectAsState()
     val books by vm.dav.books.collectAsState()
-    val accounts by vm.accounts.collectAsState()
+    val accounts by vm.davSources.collectAsState()
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<DavContact?>(null) }
@@ -343,7 +351,8 @@ fun ContactsScreen(vm: AmeliaViewModel) {
                         query.isNotBlank() -> "Nichts gefunden."
                         else -> "Tippe auf „Kontakt“, um einen neuen anzulegen."
                     },
-                    Modifier.padding(top = 40.dp)
+                    Modifier.padding(top = 40.dp),
+                    action = if (books.isEmpty()) ({ ConnectButton(vm) }) else null
                 )
             } else {
                 LazyColumn(Modifier.weight(1f).padding(horizontal = 14.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 110.dp)) {
@@ -369,13 +378,13 @@ fun ContactsScreen(vm: AmeliaViewModel) {
                                     Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            accounts?.firstOrNull { it.id == c.accountId }?.let { AccountDot(it.color, size = 8.dp) }
+                            accounts.firstOrNull { it.id == c.accountId }?.let { AccountDot(it.color, size = 8.dp) }
                         }
                     }
                 }
             }
         }
-        if (books.isNotEmpty()) {
+        if (books.any { it.second.writable }) {
             MorphFab(
                 Icons.Outlined.Add, "Kontakt",
                 Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp)
@@ -391,10 +400,11 @@ fun ContactsScreen(vm: AmeliaViewModel) {
 private fun ContactEditor(vm: AmeliaViewModel, existing: DavContact?, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val books by vm.dav.books.collectAsState()
-    val accounts by vm.accounts.collectAsState()
+    val accounts by vm.davSources.collectAsState()
     var chosen by remember {
-        mutableStateOf(books.firstOrNull { existing != null && it.first == existing.accountId && it.second.url == existing.bookUrl } ?: books.firstOrNull())
+        mutableStateOf(books.firstOrNull { existing != null && it.first == existing.accountId && it.second.url == existing.bookUrl } ?: books.firstOrNull { it.second.writable })
     }
+    val readOnly = existing != null && chosen?.second?.writable == false
     var given by remember { mutableStateOf(existing?.given.orEmpty()) }
     var family by remember { mutableStateOf(existing?.family.orEmpty()) }
     var emails by remember { mutableStateOf(existing?.emails?.joinToString("\n").orEmpty()) }
@@ -421,13 +431,13 @@ private fun ContactEditor(vm: AmeliaViewModel, existing: DavContact?, onDismiss:
                     Box {
                         val c = chosen
                         Pill(
-                            if (c == null) "Adressbuch wählen" else c.second.name + " · " + (accounts?.firstOrNull { it.id == c.first }?.label.orEmpty()),
+                            if (c == null) "Adressbuch wählen" else c.second.name + " · " + (accounts.firstOrNull { it.id == c.first }?.label.orEmpty()),
                             true
                         ) { menu = true }
                         DropdownMenu(menu, { menu = false }) {
-                            books.forEach { (accountId, book) ->
+                            books.filter { it.second.writable }.forEach { (accountId, book) ->
                                 DropdownMenuItem(
-                                    text = { Text(book.name + " · " + accounts?.firstOrNull { it.id == accountId }?.label.orEmpty()) },
+                                    text = { Text(book.name + " · " + accounts.firstOrNull { it.id == accountId }?.label.orEmpty()) },
                                     onClick = { chosen = accountId to book; menu = false }
                                 )
                             }
@@ -448,13 +458,14 @@ private fun ContactEditor(vm: AmeliaViewModel, existing: DavContact?, onDismiss:
                         Text("E-Mail schreiben", color = MaterialTheme.colorScheme.primary)
                     }
                 }
+                if (readOnly) Text("Dieses Adressbuch ist nur lesbar.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 if (busy) MorphLoader(size = 28.dp)
             }
         },
         confirmButton = {
             TextButton(
-                enabled = !busy,
+                enabled = !busy && !readOnly,
                 onClick = {
                     val target = chosen
                     val input = ContactInput(
@@ -484,7 +495,7 @@ private fun ContactEditor(vm: AmeliaViewModel, existing: DavContact?, onDismiss:
         },
         dismissButton = {
             Row {
-                if (existing != null) TextButton(enabled = !busy, onClick = { confirmDelete = true }) {
+                if (existing != null && !readOnly) TextButton(enabled = !busy, onClick = { confirmDelete = true }) {
                     Text("Löschen", color = MaterialTheme.colorScheme.error)
                 }
                 TextButton(enabled = !busy, onClick = onDismiss) { Text("Abbrechen") }

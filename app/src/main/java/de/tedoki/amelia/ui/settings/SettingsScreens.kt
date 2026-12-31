@@ -103,7 +103,7 @@ import kotlinx.coroutines.launch
 // ===================================================================== Bausteine
 
 @Composable
-private fun TopBar(title: String, onBack: () -> Unit) {
+internal fun TopBar(title: String, onBack: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         GlassIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Zurück", onClick = onBack)
         Spacer(Modifier.width(14.dp))
@@ -112,7 +112,7 @@ private fun TopBar(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
     Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 10.dp, top = 22.dp, bottom = 8.dp))
     Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(28.dp)).padding(vertical = 6.dp), content = content)
@@ -150,8 +150,19 @@ private fun ChoiceRow(title: String, selected: Boolean, onClick: () -> Unit) {
 
 // ===================================================================== Kalender & Kontakte
 
+internal fun davStatusText(st: de.tedoki.amelia.data.DavStatus?, on: Boolean): String = when {
+    !on -> "Aus"
+    st == null -> "Noch nicht abgeglichen"
+    st.state == de.tedoki.amelia.data.DavState.LOADING -> "Wird abgeglichen …"
+    st.state == de.tedoki.amelia.data.DavState.OK ->
+        "${st.calendars} Kalender, ${st.books} ${if (st.books == 1) "Adressbuch" else "Adressbücher"} · ${Fmt.short(st.lastSync)}"
+    st.state == de.tedoki.amelia.data.DavState.IDLE || st.state == de.tedoki.amelia.data.DavState.OFF -> "Noch nicht abgeglichen"
+    else -> st.message
+}
+
 @Composable
 private fun DavSection(vm: AmeliaViewModel, accounts: List<Account>) {
+    val own by vm.dav.own.collectAsState()
     val status by vm.dav.status.collectAsState()
     val scope = rememberCoroutineScope()
     val reminders by vm.settings.eventReminders.collectAsState()
@@ -159,7 +170,7 @@ private fun DavSection(vm: AmeliaViewModel, accounts: List<Account>) {
     var urlFor by remember { mutableStateOf<Account?>(null) }
     Section("Kalender & Kontakte") {
         Text(
-            "Wenn dein Mail-Anbieter Kalender und Adressbuch anbietet (CalDAV/CardDAV, z. B. Posteo oder mailbox.org), lädt Amelia sie automatisch.",
+            "Wenn dein Mail-Anbieter Kalender und Adressbuch anbietet (CalDAV/CardDAV, z. B. Posteo oder mailbox.org), lädt Amelia sie automatisch. Deine Nextcloud oder jeden anderen Server kannst du zusätzlich verbinden.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
         )
@@ -173,15 +184,7 @@ private fun DavSection(vm: AmeliaViewModel, accounts: List<Account>) {
         accounts.forEach { a ->
             var on by remember(a.id) { mutableStateOf(vm.dav.enabled(a.id)) }
             val st = status[a.id]
-            val sub = when {
-                !on -> "Aus"
-                st == null -> "Noch nicht abgeglichen"
-                st.state == de.tedoki.amelia.data.DavState.LOADING -> "Wird abgeglichen …"
-                st.state == de.tedoki.amelia.data.DavState.OK ->
-                    "${st.calendars} Kalender, ${st.books} Adressbücher · ${Fmt.short(st.lastSync)}"
-                st.state == de.tedoki.amelia.data.DavState.IDLE || st.state == de.tedoki.amelia.data.DavState.OFF -> "Noch nicht abgeglichen"
-                else -> st.message
-            }
+            val sub = davStatusText(st, on)
             SwitchRow(a.label.ifBlank { a.email }, sub, on) { v ->
                 on = v
                 vm.dav.setEnabled(a.id, v)
@@ -196,6 +199,31 @@ private fun DavSection(vm: AmeliaViewModel, accounts: List<Account>) {
                 }
             }
         }
+        own.forEach { a ->
+            Row(
+                Modifier.fillMaxWidth().clickable { vm.push(Screen.DavAccountEditor(a.id)) }.padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AccountDot(a.color, size = 12.dp)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(a.label, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        (if (a.nextcloud) "Nextcloud · " else "") + davStatusText(status[a.id], true),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().clickable { vm.push(Screen.DavAccountEditor(null)) }.padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Outlined.PersonAdd, null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(14.dp))
+            Text("Nextcloud oder CalDAV/CardDAV verbinden", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        }
     }
     urlFor?.let { a ->
         var url by remember(a.id) { mutableStateOf(vm.dav.customUrl(a.id)) }
@@ -205,7 +233,7 @@ private fun DavSection(vm: AmeliaViewModel, accounts: List<Account>) {
             text = {
                 Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Normalerweise wird alles automatisch gefunden. Nur wenn nicht, hier die Adresse des Anbieters eintragen (https://…). Die Zugangsdaten sind die des Mail-Kontos.",
+                        "Normalerweise wird alles automatisch gefunden. Nur wenn nicht, hier die Adresse des Anbieters eintragen (https://…). Es gelten die Zugangsdaten des Mailkontos. Für einen Server mit eigener Anmeldung nutze „Nextcloud oder CalDAV/CardDAV verbinden“.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedTextField(
@@ -519,7 +547,7 @@ fun WelcomeScreen(onAdd: () -> Unit) {
 
 // ===================================================================== Kontoeditor
 
-private val accountColors = listOf(
+internal val accountColors = listOf(
     Color(0xFF2A4C8C), Color(0xFF4A7A5C), Color(0xFFE09A2C), Color(0xFFD9534F),
     Color(0xFF7A4E9C), Color(0xFF1F8A99), Color(0xFFB0476E), Color(0xFF5B6B2E)
 )
@@ -971,7 +999,7 @@ private fun GmailGuide(onOpen: () -> Unit, onCancel: () -> Unit) {
 }
 
 @Composable
-private fun CertificateDialog(cert: CertificateInfo, onTrust: () -> Unit, onDismiss: () -> Unit) {
+internal fun CertificateDialog(cert: CertificateInfo, onTrust: () -> Unit, onDismiss: () -> Unit) {
     val date = java.text.SimpleDateFormat("d. MMMM yyyy", java.util.Locale.GERMANY)
     fun cn(dn: String) = Regex("CN=([^,]+)").find(dn)?.groupValues?.get(1) ?: dn
     AlertDialog(

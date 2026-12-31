@@ -12,6 +12,7 @@ Ohne Google-Dienste, ohne Firebase, ohne Tracking.
 - **SMTP** mit SSL/TLS oder STARTTLS, Anhänge, korrekte Antwort-Verkettung.
 - Rückgängig für Löschen/Verschieben, Offline-Warteschlange, externe Bilder standardmäßig blockiert.
 - **Kalender (CalDAV) und Kontakte (CardDAV)** des Mail-Anbieters, z. B. Posteo und mailbox.org, als Liste, zoombares 5- und 7-Tage-Raster oder Monat, mit Serien und Erinnerungen: Termine und Kontakte ansehen, anlegen, ändern, löschen. Kontakte erscheinen als Adressvorschläge beim Schreiben.
+- **Nextcloud und eigene Server:** Anmeldung an der Nextcloud im Browser mit eigenem, widerrufbarem App-Passwort, dazu jeder CalDAV-/CardDAV-Server von Hand. Unabhängig vom Mailkonto.
 - **Echtheitsschild** nur, wenn das Prüfergebnis vom eigenen Mailserver stammt und zur Absenderdomain passt.
 - Passwörter verschlüsselt im Android-Keystore (AES-256-GCM).
 

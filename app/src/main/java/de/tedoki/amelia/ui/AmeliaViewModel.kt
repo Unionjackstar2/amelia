@@ -23,6 +23,7 @@ import de.tedoki.amelia.data.db.Pending
 import de.tedoki.amelia.mail.imap.FolderRole
 import de.tedoki.amelia.mail.mime.Address
 import de.tedoki.amelia.mail.mime.MimeUtil
+import de.tedoki.amelia.mail.net.friendlyMessage
 import de.tedoki.amelia.notify.Notifier
 import de.tedoki.amelia.sync.SyncScheduler
 import de.tedoki.amelia.ui.components.Fmt
@@ -72,6 +73,17 @@ sealed interface Screen {
     data class AccountEditor(val id: Long?) : Screen
     data object Calendar : Screen
     data object Contacts : Screen
+    data class DavAccountEditor(val id: Long?) : Screen
+}
+
+/** Stand der Nextcloud-Anmeldung im Browser. */
+sealed interface NextcloudLogin {
+    data object Idle : NextcloudLogin
+    data object Connecting : NextcloudLogin
+    data class Waiting(val loginUrl: String) : NextcloudLogin
+    data class Done(val accountId: Long) : NextcloudLogin
+    data class Failed(val message: String) : NextcloudLogin
+    data class Certificate(val info: de.tedoki.amelia.mail.net.CertificateInfo) : NextcloudLogin
 }
 
 sealed interface Mailbox {
@@ -107,6 +119,77 @@ class AmeliaViewModel(app: Application) : AndroidViewModel(app) {
     val folders: StateFlow<List<Folder>> = repo.db.folders().flowAll().state(emptyList())
     val unread: StateFlow<Map<String, Int>> = dao.flowUnreadCounts().map { l -> l.associate { it.folderId to it.count } }.state(emptyMap())
     val syncState = repo.syncState
+
+    /** Mailkonten und eigene Kalender-/Kontaktkonten mit Name und Farbe. */
+    val davSources: StateFlow<List<de.tedoki.amelia.data.DavSource>> = combine(accounts, dav.own) { mail, own ->
+        mail.orEmpty().map { de.tedoki.amelia.data.DavSource(it.id, it.label.ifBlank { it.email }, it.color) } +
+            own.map { de.tedoki.amelia.data.DavSource(it.id, it.label, it.color) }
+    }.state(emptyList())
+
+    // ---------------------------------------------------------------- Nextcloud-Anmeldung
+
+    private val _nextcloud = MutableStateFlow<NextcloudLogin>(NextcloudLogin.Idle)
+    val nextcloud: StateFlow<NextcloudLogin> = _nextcloud.asStateFlow()
+    private var nextcloudJob: Job? = null
+
+    /**
+     * Holt die Anmeldeseite und wartet auf die Freigabe. Läuft im ViewModel weiter, während der
+     * Browser im Vordergrund ist, denn der Server gibt das App-Passwort nur ein einziges Mal heraus.
+     */
+    fun startNextcloud(address: String, pinned: Set<String>, color: Int, replace: Long?) {
+        nextcloudJob?.cancel()
+        _nextcloud.value = NextcloudLogin.Connecting
+        nextcloudJob = viewModelScope.launch {
+            val flow = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { de.tedoki.amelia.mail.dav.Nextcloud.start(address, pinned) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: de.tedoki.amelia.mail.net.CertificateUntrustedException) {
+                _nextcloud.value = NextcloudLogin.Certificate(e.info)
+                return@launch
+            } catch (e: Throwable) {
+                _nextcloud.value = NextcloudLogin.Failed(e.friendlyMessage())
+                return@launch
+            }
+            _nextcloud.value = NextcloudLogin.Waiting(flow.loginUrl)
+            val end = System.currentTimeMillis() + de.tedoki.amelia.mail.dav.Nextcloud.LIFETIME_MS
+            while (System.currentTimeMillis() < end) {
+                delay(2_000)
+                val credentials = try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { de.tedoki.amelia.mail.dav.Nextcloud.poll(flow, pinned) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null // kurz kein Netz: weiter warten
+                } ?: continue
+                try {
+                    val id = dav.addNextcloud(credentials, pinned, color, replace)
+                    _nextcloud.value = NextcloudLogin.Done(id)
+                    dav.refresh(id, rediscover = true)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    _nextcloud.value = NextcloudLogin.Failed(e.friendlyMessage())
+                }
+                return@launch
+            }
+            _nextcloud.value = NextcloudLogin.Failed("Die Anmeldung ist abgelaufen. Bitte noch einmal starten.")
+        }
+    }
+
+    fun resetNextcloud() {
+        nextcloudJob?.cancel()
+        _nextcloud.value = NextcloudLogin.Idle
+    }
+
+    /** Läuft unabhängig vom Bildschirm weiter, auch wenn man ihn gleich verlässt. */
+    fun refreshDav(id: Long) {
+        viewModelScope.launch { dav.refresh(id, rediscover = true) }
+    }
+
+    fun removeDavAccount(id: Long) {
+        viewModelScope.launch { dav.removeOwn(id) }
+    }
 
     /** Minütlicher Takt, damit geparkte Mails pünktlich zurückkommen. */
     private val now: StateFlow<Long> = flow {

@@ -153,6 +153,7 @@ internal fun EventSheet(vm: AmeliaViewModel, event: CalEvent, onEdit: () -> Unit
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val calendars by vm.dav.calendars.collectAsState()
+    val writable = calendars.firstOrNull { it.first == event.accountId && it.second.url == event.calendarUrl }?.second?.writable != false
     var askDelete by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
@@ -190,7 +191,8 @@ internal fun EventSheet(vm: AmeliaViewModel, event: CalEvent, onEdit: () -> Unit
         val notes = listOfNotNull(
             calendars.firstOrNull { it.first == event.accountId && it.second.url == event.calendarUrl }?.second?.name,
             if (event.busy) null else "Frei",
-            if (event.isPrivate) "Privat" else null
+            if (event.isPrivate) "Privat" else null,
+            if (writable) null else "Nur lesbar"
         )
         if (notes.isNotEmpty()) InfoRow(Icons.Outlined.Check, notes.joinToString(" · "))
         if (event.description.isNotBlank()) {
@@ -200,9 +202,9 @@ internal fun EventSheet(vm: AmeliaViewModel, event: CalEvent, onEdit: () -> Unit
         if (busy) {
             MorphLoader(size = 32.dp)
         } else {
-            SheetRow(Icons.Outlined.Edit, "Bearbeiten", onClick = onEdit)
+            if (writable) SheetRow(Icons.Outlined.Edit, "Bearbeiten", onClick = onEdit)
             SheetRow(Icons.Outlined.ContentCopy, "Duplizieren", "Als Vorlage für einen neuen Termin", onClick = onDuplicate)
-            SheetRow(Icons.Outlined.Delete, "Löschen", tint = MaterialTheme.colorScheme.error) { askDelete = true }
+            if (writable) SheetRow(Icons.Outlined.Delete, "Löschen", tint = MaterialTheme.colorScheme.error) { askDelete = true }
         }
     }
 
@@ -276,7 +278,7 @@ internal fun EventEditor(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val calendars by vm.dav.calendars.collectAsState()
-    val accounts by vm.accounts.collectAsState()
+    val accounts by vm.davSources.collectAsState()
     val source = existing ?: template
     val firstStart = source?.start ?: initialStart
     val firstEnd = when {
@@ -287,7 +289,7 @@ internal fun EventEditor(
     val firstReminders = source?.reminders ?: listOf(vm.settings.defaultReminder.value).filter { it >= 0 }
 
     var chosen by remember {
-        mutableStateOf(calendars.firstOrNull { source != null && it.first == source.accountId && it.second.url == source.calendarUrl } ?: calendars.firstOrNull())
+        mutableStateOf(calendars.firstOrNull { source != null && it.first == source.accountId && it.second.url == source.calendarUrl } ?.takeIf { existing != null || it.second.writable } ?: calendars.firstOrNull { it.second.writable })
     }
     var title by remember { mutableStateOf(source?.title?.takeIf { it != NO_TITLE }.orEmpty()) }
     var allDay by remember { mutableStateOf(source?.allDay ?: false) }
@@ -405,7 +407,7 @@ internal fun EventEditor(
                     chosen?.let { c ->
                         OptionRow(
                             Icons.Outlined.CalendarMonth, "Kalender",
-                            c.second.name + " · " + accounts?.firstOrNull { it.id == c.first }?.label.orEmpty(),
+                            c.second.name + " · " + accounts.firstOrNull { it.id == c.first }?.label.orEmpty(),
                             colorOf(c.first, c.second.url)
                         ) { sheet = Sheet.CALENDAR }
                     }
@@ -443,10 +445,10 @@ internal fun EventEditor(
             Sheet.REPEAT -> RepeatSheet(rrule, ICal.localDate(start), { rrule = it; ruleTouched = true }) { sheet = Sheet.NONE }
             Sheet.REMIND -> ReminderSheet(reminders, allDay, { reminders = it }) { sheet = Sheet.NONE }
             Sheet.CALENDAR -> GlassSheet("Kalender", { sheet = Sheet.NONE }) {
-                calendars.forEach { (accountId, cal) ->
+                calendars.filter { it.second.writable }.forEach { (accountId, cal) ->
                     SheetRow(
                         if (chosen?.first == accountId && chosen?.second?.url == cal.url) Icons.Outlined.Check else Icons.Outlined.CalendarMonth,
-                        cal.name, accounts?.firstOrNull { it.id == accountId }?.label, colorOf(accountId, cal.url)
+                        cal.name, accounts.firstOrNull { it.id == accountId }?.label, colorOf(accountId, cal.url)
                     ) {
                         chosen = accountId to cal
                         sheet = Sheet.NONE

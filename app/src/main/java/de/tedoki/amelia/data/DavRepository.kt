@@ -16,7 +16,11 @@ import de.tedoki.amelia.mail.dav.DavResource
 import de.tedoki.amelia.mail.dav.EventInput
 import de.tedoki.amelia.mail.dav.ICal
 import de.tedoki.amelia.mail.dav.VCard
+import de.tedoki.amelia.mail.dav.Nextcloud
+import de.tedoki.amelia.mail.dav.NextcloudCredentials
 import de.tedoki.amelia.mail.mime.MimeUtil
+import de.tedoki.amelia.mail.net.CertificateInfo
+import de.tedoki.amelia.mail.net.CertificateUntrustedException
 import de.tedoki.amelia.mail.net.MailException
 import de.tedoki.amelia.mail.net.friendlyMessage
 import de.tedoki.amelia.notify.EventReminders
@@ -44,6 +48,28 @@ data class DavStatus(
     val lastSync: Long = 0
 )
 
+/** Eigenes Kalender- und Kontaktkonto ohne Mailkonto. Die Kennungen sind negativ und kollidieren so nie mit Mailkonten. */
+data class DavAccount(
+    val id: Long,
+    val label: String,
+    /** Nextcloud: Grundadresse des Servers, sonst die CalDAV-Adresse. */
+    val url: String,
+    /** Abweichende CardDAV-Adresse, leer = wie [url]. */
+    val cardUrl: String = "",
+    val username: String = "",
+    val passwordEnc: String = "",
+    val pinned: Set<String> = emptySet(),
+    val color: Int = 0,
+    val nextcloud: Boolean = false
+)
+
+/** Name und Farbe einer Quelle, egal ob Mailkonto oder eigenes Konto. */
+data class DavSource(val id: Long, val label: String, val color: Int)
+
+data class DavTestResult(
+    val error: String? = null, val certificate: CertificateInfo? = null, val calendars: Int = 0, val books: Int = 0
+)
+
 private data class AccountDav(
     val calendars: List<DavCollection> = emptyList(),
     val books: List<DavCollection> = emptyList(),
@@ -64,6 +90,8 @@ class DavRepository private constructor(private val context: Context) {
     private val locks = HashMap<Long, Mutex>()
     private val cache = java.util.concurrent.ConcurrentHashMap<Long, AccountDav>()
     private var loaded = false
+    /** Wann zuletzt nach Kalendern und Adressbüchern gesucht wurde. */
+    private val discovered = java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
     private val _status = MutableStateFlow<Map<Long, DavStatus>>(emptyMap())
     val status: StateFlow<Map<Long, DavStatus>> = _status.asStateFlow()
@@ -75,6 +103,104 @@ class DavRepository private constructor(private val context: Context) {
     val calendars: StateFlow<List<Pair<Long, DavCollection>>> = _calendars.asStateFlow()
     private val _books = MutableStateFlow<List<Pair<Long, DavCollection>>>(emptyList())
     val books: StateFlow<List<Pair<Long, DavCollection>>> = _books.asStateFlow()
+
+    // ---------------------------------------------------------------- Eigene Konten (Nextcloud, CalDAV, CardDAV)
+
+    private val _own = MutableStateFlow(readOwn())
+    val own: StateFlow<List<DavAccount>> = _own.asStateFlow()
+
+    private fun readOwn(): List<DavAccount> = try {
+        val arr = JSONArray(prefs.getString("own_accounts", "[]"))
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            DavAccount(
+                o.getLong("id"), o.getString("label"), o.getString("url"), o.optString("cardUrl"), o.optString("user"), o.optString("password"),
+                o.optString("pinned").lines().filter { it.isNotBlank() }.toSet(), o.optInt("color"), o.optBoolean("nextcloud")
+            )
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    @Synchronized
+    private fun writeOwn(change: (List<DavAccount>) -> List<DavAccount>) {
+        val list = change(_own.value)
+        val arr = JSONArray(
+            list.map {
+                JSONObject().put("id", it.id).put("label", it.label).put("url", it.url).put("cardUrl", it.cardUrl).put("user", it.username)
+                    .put("password", it.passwordEnc).put("pinned", it.pinned.joinToString("\n")).put("color", it.color).put("nextcloud", it.nextcloud)
+            }
+        )
+        prefs.edit().putString("own_accounts", arr.toString()).apply()
+        _own.value = list
+    }
+
+    /** Prüft Adresse und Zugangsdaten, ohne etwas zu speichern. [password] null = gespeichertes nehmen. */
+    suspend fun test(a: DavAccount, password: String?): DavTestResult = withContext(Dispatchers.IO) {
+        try {
+            val starts = startUrls(a)
+            val found = client(a.username, if (password == null) a.passwordEnc else null, password, starts, a.pinned)
+                .discover(starts.calendars, starts.books)
+            if (found.calendars.isEmpty() && found.books.isEmpty()) {
+                DavTestResult("Unter dieser Adresse wurde kein Kalender und kein Adressbuch gefunden.")
+            } else {
+                DavTestResult(calendars = found.calendars.size, books = found.books.size)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: CertificateUntrustedException) {
+            DavTestResult(e.message, e.info)
+        } catch (e: Throwable) {
+            DavTestResult(e.friendlyMessage())
+        }
+    }
+
+    /** Legt ein Konto an ([DavAccount.id] = 0) oder ändert es. Liefert die Kennung. */
+    suspend fun saveOwn(a: DavAccount, password: String?): Long = withContext(Dispatchers.IO) {
+        val id = if (a.id != 0L) a.id else synchronized(this@DavRepository) {
+            val next = prefs.getLong("own_next", -1L)
+            prefs.edit().putLong("own_next", next - 1).apply()
+            next
+        }
+        val saved = a.copy(id = id, passwordEnc = if (password == null) a.passwordEnc else CredentialVault.encrypt(password))
+        val before = _own.value.firstOrNull { it.id == id }
+        writeOwn { list -> if (before == null) list + saved else list.map { if (it.id == id) saved else it } }
+        if (before != null && (before.url != saved.url || before.cardUrl != saved.cardUrl || before.username != saved.username)) forget(id)
+        id
+    }
+
+    suspend fun removeOwn(id: Long) = withContext(Dispatchers.IO + NonCancellable) {
+        val a = _own.value.firstOrNull { it.id == id } ?: return@withContext
+        writeOwn { list -> list.filter { it.id != id } }
+        lock(id).withLock { forget(id) }
+        prefs.edit().remove("enabled_$id").apply()
+        if (a.nextcloud) revoke(a)
+    }
+
+    /** App-Passwort auf der Nextcloud löschen; ohne Netz bleibt es dort stehen und lässt sich von Hand widerrufen. */
+    private fun revoke(a: DavAccount) {
+        try {
+            CredentialVault.decrypt(a.passwordEnc)?.let { Nextcloud.revoke(a.url, a.username, it, a.pinned) }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun forget(id: Long) {
+        cache.remove(id)
+        file(id).delete()
+        discovered.remove(id)
+        _status.value = _status.value - id
+        publish()
+    }
+
+    /** Speichert den Zugang aus der Browser-Anmeldung. [replace] = bestehendes Konto neu anmelden. */
+    suspend fun addNextcloud(c: NextcloudCredentials, pinned: Set<String>, color: Int, replace: Long?): Long {
+        val old = _own.value.firstOrNull { it.id == replace }
+        val base = old ?: DavAccount(0, java.net.URI(c.server).host ?: "Nextcloud", c.server, color = color, nextcloud = true)
+        val id = saveOwn(base.copy(url = c.server, username = c.loginName, pinned = pinned), c.appPassword)
+        if (old != null) withContext(Dispatchers.IO) { revoke(old) }
+        return id
+    }
 
     // ---------------------------------------------------------------- Einstellungen pro Konto
 
@@ -102,8 +228,8 @@ class DavRepository private constructor(private val context: Context) {
 
     private fun file(id: Long) = File(dir, "$id.json")
 
-    private fun colToJson(c: DavCollection) = JSONObject().put("url", c.url).put("name", c.name).put("kind", c.kind.name).put("color", c.color ?: JSONObject.NULL)
-    private fun colFromJson(o: JSONObject) = DavCollection(o.getString("url"), o.getString("name"), CollectionKind.valueOf(o.getString("kind")), if (o.isNull("color")) null else o.getInt("color"))
+    private fun colToJson(c: DavCollection) = JSONObject().put("url", c.url).put("name", c.name).put("kind", c.kind.name).put("color", c.color ?: JSONObject.NULL).put("writable", c.writable)
+    private fun colFromJson(o: JSONObject) = DavCollection(o.getString("url"), o.getString("name"), CollectionKind.valueOf(o.getString("kind")), if (o.isNull("color")) null else o.getInt("color"), o.optBoolean("writable", true))
     private fun resToJson(r: DavResource) = JSONObject().put("href", r.href).put("etag", r.etag).put("col", r.collection).put("raw", r.raw)
     private fun resFromJson(o: JSONObject) = DavResource(o.getString("href"), o.optString("etag"), o.getString("col"), o.getString("raw"))
 
@@ -223,22 +349,56 @@ class DavRepository private constructor(private val context: Context) {
         return Starts(cal.toList(), card.toList(), trusted)
     }
 
-    private fun clientFor(a: Account, starts: Starts = startUrls(a)): DavClient {
-        val pw = CredentialVault.decrypt(a.passwordEnc)
-            ?: throw MailException("Das gespeicherte Passwort ist nicht mehr lesbar. Bitte im Konto neu eingeben.", kind = MailException.Kind.AUTH)
-        return DavClient(DavHttp(a.inUser.ifBlank { a.email }, pw, starts.domains, starts.trusted, a.pinnedSet))
+    private fun startUrls(a: DavAccount): Starts {
+        fun options(input: String, service: String): List<String> {
+            if (a.nextcloud) return listOf(Nextcloud.davUrl(input))
+            if (input.trim().startsWith("http://", true)) throw MailException("Unverschlüsselte Adressen (http) sind nicht erlaubt. Bitte https verwenden.", kind = MailException.Kind.TLS)
+            val url = if (input.contains("://")) input.trim() else "https://" + input.trim()
+            val host = try { java.net.URI(url).rawAuthority } catch (_: Exception) { null }
+                ?: throw MailException("Diese Adresse ist ungültig. Beispiel: https://dav.example.de/")
+            // Bei selbst betriebenen Nextclouds fehlt die Weiterleitung unter .well-known manchmal
+            return listOf(url, "https://$host/.well-known/$service", Nextcloud.davUrl(url)).distinct()
+        }
+        val cal = options(a.url, "caldav")
+        val card = options(a.cardUrl.ifBlank { a.url }, "carddav")
+        return Starts(cal, card, (cal + card).mapNotNull { hostDomain(it) }.toSet())
     }
 
-    /** Gleicht ein Konto ab. Fehler werden als Status gemeldet, nicht geworfen. */
-    suspend fun refresh(accountId: Long) = withContext(Dispatchers.IO + NonCancellable) {
+    private fun client(user: String, encrypted: String?, plain: String?, starts: Starts, pinned: Set<String>): DavClient {
+        val pw = plain ?: CredentialVault.decrypt(encrypted.orEmpty())
+            ?: throw MailException("Das gespeicherte Passwort ist nicht mehr lesbar. Bitte im Konto neu eingeben.", kind = MailException.Kind.AUTH)
+        return DavClient(DavHttp(user, pw, starts.domains, starts.trusted, pinned))
+    }
+
+    /** Alles, was für den Zugriff auf eine Quelle nötig ist. */
+    private class Access(val starts: Starts, val client: DavClient)
+
+    /** Mailkonto (positive Kennung) oder eigenes Konto (negativ). */
+    private suspend fun access(id: Long): Access {
+        if (id < 0) {
+            val a = _own.value.firstOrNull { it.id == id } ?: throw MailException("Konto nicht gefunden.")
+            val starts = startUrls(a)
+            return Access(starts, client(a.username, a.passwordEnc, null, starts, a.pinned))
+        }
+        val a = mail.account(id) ?: throw MailException("Konto nicht gefunden.")
+        val starts = startUrls(a)
+        return Access(starts, client(a.inUser.ifBlank { a.email }, a.passwordEnc, null, starts, a.pinnedSet))
+    }
+
+    /**
+     * Gleicht ein Konto ab. Fehler werden als Status gemeldet, nicht geworfen.
+     * [rediscover] sucht auch nach neu angelegten Kalendern und Adressbüchern (sonst einmal täglich).
+     */
+    suspend fun refresh(accountId: Long, rediscover: Boolean = false) = withContext(Dispatchers.IO + NonCancellable) {
         ensureLoaded()
-        val a = mail.account(accountId) ?: return@withContext
+        val a = if (accountId > 0) mail.account(accountId) ?: return@withContext else null
+        if (a == null && _own.value.none { it.id == accountId }) return@withContext
         if (!enabled(accountId)) { setStatus(accountId, DavStatus(DavState.OFF)); return@withContext }
         lock(accountId).withLock {
             val before = _status.value[accountId]
             setStatus(accountId, (before ?: DavStatus()).copy(state = DavState.LOADING, message = ""))
             try {
-                val provider = Providers.forEmail(a.email)
+                val provider = a?.let { Providers.forEmail(it.email) }
                 if (provider?.noDav == true && customUrl(accountId).isBlank()) {
                     setStatus(
                         accountId,
@@ -246,20 +406,22 @@ class DavRepository private constructor(private val context: Context) {
                     )
                     return@withLock
                 }
-                val starts = startUrls(a)
-                val client = clientFor(a, starts)
+                val access = access(accountId)
+                val client = access.client
                 val old = cache[accountId]
                 var calendars = old?.calendars.orEmpty()
                 var books = old?.books.orEmpty()
-                if (calendars.isEmpty() || books.isEmpty()) {
-                    val found = client.discover(starts.calendars, starts.books)
+                val searchedAt = discovered[accountId] ?: 0L
+                if (rediscover || System.currentTimeMillis() - searchedAt > 24 * 3_600_000L || (calendars.isEmpty() && books.isEmpty())) {
+                    val found = client.discover(access.starts.calendars, access.starts.books)
+                    discovered[accountId] = System.currentTimeMillis()
                     calendars = found.calendars.ifEmpty { calendars }
                     books = found.books.ifEmpty { books }
                 }
                 if (calendars.isEmpty() && books.isEmpty()) {
                     setStatus(
                         accountId,
-                        DavStatus(DavState.NONE, "Kein Kalender oder Adressbuch gefunden. Ist der Dienst beim Anbieter aktiv? Sonst unten die Serveradresse eintragen.")
+                        DavStatus(DavState.NONE, "Kein Kalender oder Adressbuch gefunden. Ist der Dienst beim Anbieter aktiv? Einen anderen Server kannst du in den Einstellungen verbinden.")
                     )
                     return@withLock
                 }
@@ -269,6 +431,7 @@ class DavRepository private constructor(private val context: Context) {
                 val eventFiles = calendars.flatMap { client.listEvents(it, from, to) }
                 val contactFiles = books.flatMap { client.listContacts(it) }
                 val data = AccountDav(calendars, books, eventFiles, contactFiles, now)
+                if (accountId < 0 && _own.value.none { it.id == accountId }) return@withLock // inzwischen entfernt
                 cache[accountId] = data
                 save(accountId, data)
                 publish()
@@ -285,15 +448,16 @@ class DavRepository private constructor(private val context: Context) {
 
     suspend fun refreshAll(maxAgeMs: Long = 0) {
         ensureLoaded()
-        val ids = mail.allAccounts().map { it.id }
+        val ids = mail.allAccounts().map { it.id } + _own.value.map { it.id }
         // Zwischenspeicher gelöschter Konten entfernen
         for (id in cache.keys.toList()) if (id !in ids) { cache.remove(id); file(id).delete() }
+        _status.value = _status.value.filterKeys { it in ids }
         publish()
         for (id in ids) {
             val st = _status.value[id]
             if (maxAgeMs > 0 && st != null && st.state == DavState.OK && System.currentTimeMillis() - st.lastSync < maxAgeMs) continue
             if (maxAgeMs > 0 && st != null && st.state == DavState.NONE) continue
-            refresh(id)
+            refresh(id, rediscover = maxAgeMs <= 0)
         }
     }
 
@@ -309,19 +473,18 @@ class DavRepository private constructor(private val context: Context) {
     suspend fun saveEvent(
         accountId: Long, calendar: DavCollection, existing: CalEvent?, input: EventInput, wholeSeries: Boolean = true
     ) = withContext(Dispatchers.IO + NonCancellable) {
-        val a = mail.account(accountId) ?: throw MailException("Konto nicht gefunden.")
         if (existing == null) {
             val uid = UUID.randomUUID().toString()
-            clientFor(a).put(fileUrl(calendar.url, "$uid.ics"), ICS, ICal.build(uid, input), null, true)
+            access(accountId).client.put(fileUrl(calendar.url, "$uid.ics"), ICS, ICal.build(uid, input), null, true)
         } else {
             val body = ICal.update(rawOf(existing), existing, input, wholeSeries)
             if (existing.accountId == accountId && existing.calendarUrl == calendar.url) {
-                clientFor(a).put(existing.href, ICS, body, existing.etag, false)
+                access(accountId).client.put(existing.href, ICS, body, existing.etag, false)
             } else {
                 // Erst im neuen Kalender anlegen, dann im alten löschen: so geht nichts verloren
-                val source = mail.account(existing.accountId) ?: throw MailException("Konto nicht gefunden.")
-                clientFor(a).put(fileUrl(calendar.url, "${UUID.randomUUID()}.ics"), ICS, body, null, true)
-                clientFor(source).delete(existing.href, existing.etag)
+                val source = access(existing.accountId).client
+                access(accountId).client.put(fileUrl(calendar.url, "${UUID.randomUUID()}.ics"), ICS, body, null, true)
+                source.delete(existing.href, existing.etag)
                 if (existing.accountId != accountId) refresh(existing.accountId)
             }
         }
@@ -329,11 +492,10 @@ class DavRepository private constructor(private val context: Context) {
     }
 
     suspend fun deleteEvent(event: CalEvent, wholeSeries: Boolean = true) = withContext(Dispatchers.IO + NonCancellable) {
-        val a = mail.account(event.accountId) ?: throw MailException("Konto nicht gefunden.")
         if (event.recurring && !wholeSeries) {
-            clientFor(a).put(event.href, ICS, ICal.removeOccurrence(rawOf(event), event), event.etag, false)
+            access(event.accountId).client.put(event.href, ICS, ICal.removeOccurrence(rawOf(event), event), event.etag, false)
         } else {
-            clientFor(a).delete(event.href, event.etag)
+            access(event.accountId).client.delete(event.href, event.etag)
         }
         refresh(event.accountId)
     }
@@ -341,8 +503,7 @@ class DavRepository private constructor(private val context: Context) {
     // ---------------------------------------------------------------- Kontakte ändern
 
     suspend fun saveContact(accountId: Long, book: DavCollection, existing: DavContact?, input: ContactInput) = withContext(Dispatchers.IO) {
-        val a = mail.account(accountId) ?: throw MailException("Konto nicht gefunden.")
-        val client = clientFor(a)
+        val client = access(accountId).client
         if (existing == null) {
             val uid = VCard.newUid()
             client.put(fileUrl(book.url, "$uid.vcf"), "text/vcard; charset=utf-8", VCard.build(uid, input), null, true)
@@ -353,8 +514,7 @@ class DavRepository private constructor(private val context: Context) {
     }
 
     suspend fun deleteContact(contact: DavContact) = withContext(Dispatchers.IO) {
-        val a = mail.account(contact.accountId) ?: throw MailException("Konto nicht gefunden.")
-        clientFor(a).delete(contact.href, contact.etag)
+        access(contact.accountId).client.delete(contact.href, contact.etag)
         refresh(contact.accountId)
     }
 
