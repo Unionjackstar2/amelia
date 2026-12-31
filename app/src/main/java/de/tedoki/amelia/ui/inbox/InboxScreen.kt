@@ -654,7 +654,12 @@ private fun FolderDrawer(
 ) {
     var collapsed by remember { mutableStateOf(setOf<Long>()) }
     Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(12.dp)) {
-        Text("Amelia", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 16.dp))
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, bottom = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Amelia", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
+            GlassIconButton(Icons.Outlined.CalendarMonth, "Kalender", size = 44.dp, onClick = onCalendar)
+            Spacer(Modifier.width(8.dp))
+            GlassIconButton(Icons.Outlined.Contacts, "Kontakte", size = 44.dp, onClick = onContacts)
+        }
         val inboxUnread = folders.filter { it.role == FolderRole.INBOX }.sumOf { unread[it.id] ?: 0 }
         DrawerItem(Icons.Outlined.AllInbox, "Alle Posteingänge", inboxUnread, current == Mailbox.Unified) { onPick(Mailbox.Unified) }
         DrawerItem(Icons.Outlined.StarOutline, "Markiert", 0, current == Mailbox.Flagged) { onPick(Mailbox.Flagged) }
@@ -697,8 +702,6 @@ private fun FolderDrawer(
             }
         }
         HorizontalDivider(Modifier.padding(vertical = 10.dp, horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
-        DrawerItem(Icons.Outlined.CalendarMonth, "Kalender", 0, false, onClick = onCalendar)
-        DrawerItem(Icons.Outlined.Contacts, "Kontakte", 0, false, onClick = onContacts)
         DrawerItem(Icons.Outlined.PersonAdd, "Konto hinzufügen", 0, false, onClick = onAddAccount)
         DrawerItem(Icons.Outlined.Settings, "Einstellungen", 0, false, onClick = onSettings)
     }
