@@ -137,6 +137,9 @@ class AppSettings private constructor(context: Context) {
     private val _linkCheck = enumPref("linkCheck", LinkCheck.ALWAYS, LinkCheck.values())
     private val _cardStyle = enumPref("cardStyle", CardStyle.GLASS, CardStyle.values())
     val cardStyle: StateFlow<CardStyle> = _cardStyle.asStateFlow()
+    private val _previewLines = intPref("previewLines", 2)
+    val previewLines: StateFlow<Int> = _previewLines.asStateFlow()
+    fun setPreviewLines(v: Int) = putInt("previewLines", _previewLines, v.coerceIn(1, 3))
     fun setCardStyle(v: CardStyle) = putEnum("cardStyle", _cardStyle, v)
 
     val swipeLeft: StateFlow<SwipeAction> = _swipeLeft.asStateFlow()

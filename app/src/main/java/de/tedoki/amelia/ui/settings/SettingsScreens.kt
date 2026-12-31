@@ -148,6 +148,76 @@ private fun ChoiceRow(title: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
+// ===================================================================== Kalender & Kontakte
+
+@Composable
+private fun DavSection(vm: AmeliaViewModel, accounts: List<Account>) {
+    val status by vm.dav.status.collectAsState()
+    val scope = rememberCoroutineScope()
+    var urlFor by remember { mutableStateOf<Account?>(null) }
+    Section("Kalender & Kontakte") {
+        Text(
+            "Wenn dein Mail-Anbieter Kalender und Adressbuch anbietet (CalDAV/CardDAV, z. B. Posteo oder mailbox.org), lädt Amelia sie automatisch.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+        )
+        accounts.forEach { a ->
+            var on by remember(a.id) { mutableStateOf(vm.dav.enabled(a.id)) }
+            val st = status[a.id]
+            val sub = when {
+                !on -> "Aus"
+                st == null -> "Noch nicht abgeglichen"
+                st.state == de.tedoki.amelia.data.DavState.LOADING -> "Wird abgeglichen …"
+                st.state == de.tedoki.amelia.data.DavState.OK ->
+                    "${st.calendars} Kalender, ${st.books} Adressbücher · ${Fmt.short(st.lastSync)}"
+                st.state == de.tedoki.amelia.data.DavState.IDLE || st.state == de.tedoki.amelia.data.DavState.OFF -> "Noch nicht abgeglichen"
+                else -> st.message
+            }
+            SwitchRow(a.label.ifBlank { a.email }, sub, on) { v ->
+                on = v
+                vm.dav.setEnabled(a.id, v)
+                if (v) scope.launch { vm.dav.refresh(a.id) }
+            }
+            if (on) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { urlFor = a }.padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Serveradresse und Abgleich", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+    urlFor?.let { a ->
+        var url by remember(a.id) { mutableStateOf(vm.dav.customUrl(a.id)) }
+        AlertDialog(
+            onDismissRequest = { urlFor = null },
+            title = { Text("Kalender & Kontakte: ${a.label.ifBlank { a.email }}") },
+            text = {
+                Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Normalerweise wird alles automatisch gefunden. Nur wenn nicht, hier die Adresse des Anbieters eintragen (https://…). Die Zugangsdaten sind die des Mail-Kontos.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        url, { url = it }, label = { Text("Serveradresse (optional)") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.dav.setCustomUrl(a.id, url)
+                    urlFor = null
+                    scope.launch { vm.dav.refresh(a.id) }
+                }) { Text("Speichern und abgleichen") }
+            },
+            dismissButton = { TextButton(onClick = { urlFor = null }) { Text("Abbrechen") } }
+        )
+    }
+}
+
 // ===================================================================== Einstellungen
 
 @Composable
@@ -177,6 +247,7 @@ fun SettingsScreen(vm: AmeliaViewModel) {
     val linkCheck by vm.settings.linkCheck.collectAsState()
     val trusted by vm.settings.trustedSenders.collectAsState()
     val cardStyle by vm.settings.cardStyle.collectAsState()
+    val previewLines by vm.settings.previewLines.collectAsState()
     var showTrusted by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -314,8 +385,11 @@ fun SettingsScreen(vm: AmeliaViewModel) {
                 if (Build.VERSION.SDK_INT >= 31) {
                     SwitchRow("Systemfarben", "Farben aus dem Hintergrundbild übernehmen (Material You)", dynamic, vm::setDynamic)
                 }
+                PickerRow("Vorschau in der Mailliste", previewLines, listOf(1, 2, 3), { if (it == 1) "1 Zeile" else "$it Zeilen" }) { vm.settings.setPreviewLines(it) }
                 SwitchRow("Mit Posteingang starten", "Statt mit der Kartenansicht", startInbox, vm::setStartInInbox)
             }
+
+            DavSection(vm, accounts.orEmpty())
 
             Section("Datenschutz") {
                 SwitchRow(

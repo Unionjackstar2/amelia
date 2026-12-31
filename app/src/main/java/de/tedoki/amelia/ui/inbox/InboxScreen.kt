@@ -36,6 +36,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AllInbox
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Attachment
 import androidx.compose.material.icons.outlined.Close
@@ -154,6 +156,7 @@ fun InboxScreen(vm: AmeliaViewModel, headerDrag: Modifier, onBackToDesk: () -> U
     var snoozeFor by remember { mutableStateOf<Message?>(null) }
     val leftAction by vm.settings.swipeLeft.collectAsState()
     val rightAction by vm.settings.swipeRight.collectAsState()
+    val previewLines by vm.settings.previewLines.collectAsState()
     var confirmEmptyTrash by remember { mutableStateOf<Account?>(null) }
 
     val accs = accounts ?: emptyList()
@@ -187,7 +190,9 @@ fun InboxScreen(vm: AmeliaViewModel, headerDrag: Modifier, onBackToDesk: () -> U
                     },
                     onEmptyTrash = { confirmEmptyTrash = it },
                     onAddAccount = { vm.push(Screen.AccountEditor(null)); scope.launch { drawer.close() } },
-                    onSettings = { vm.push(Screen.Settings); scope.launch { drawer.close() } }
+                    onSettings = { vm.push(Screen.Settings); scope.launch { drawer.close() } },
+                    onCalendar = { vm.push(Screen.Calendar); scope.launch { drawer.close() } },
+                    onContacts = { vm.push(Screen.Contacts); scope.launch { drawer.close() } }
                 )
             }
         }
@@ -352,6 +357,7 @@ fun InboxScreen(vm: AmeliaViewModel, headerDrag: Modifier, onBackToDesk: () -> U
                                         onLongClick = { selection = selection + m.id },
                                         leftAction = leftAction,
                                         rightAction = rightAction,
+                                        previewLines = previewLines,
                                         removes = { action -> vm.removes(action) && vm.swipeProblem(action, m) == null },
                                         onAction = { action ->
                                             val problem = vm.swipeProblem(action, m)
@@ -494,7 +500,8 @@ private fun SwipeRow(
     rightAction: SwipeAction,
     removes: (SwipeAction) -> Boolean,
     onAction: (SwipeAction) -> Unit,
-    onUnsnooze: (() -> Unit)?
+    onUnsnooze: (() -> Unit)?,
+    previewLines: Int = 2
 ) {
     val state = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
@@ -545,7 +552,7 @@ private fun SwipeRow(
             }
         }
     ) {
-        MessageRow(message, account, showAccount, selected, onClick, onLongClick, onUnsnooze)
+        MessageRow(message, account, showAccount, selected, onClick, onLongClick, onUnsnooze, previewLines)
     }
 }
 
@@ -558,7 +565,8 @@ fun MessageRow(
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onUnsnooze: (() -> Unit)? = null
+    onUnsnooze: (() -> Unit)? = null,
+    previewLines: Int = 2
 ) {
     val scheme = MaterialTheme.colorScheme
     Row(
@@ -612,7 +620,7 @@ fun MessageRow(
                 m.snippet,
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
-                maxLines = 2, overflow = TextOverflow.Ellipsis
+                maxLines = previewLines, overflow = TextOverflow.Ellipsis
             )
             if (showAccount && account != null) {
                 Spacer(Modifier.height(4.dp))
@@ -640,7 +648,9 @@ private fun FolderDrawer(
     onPick: (Mailbox) -> Unit,
     onEmptyTrash: (Account) -> Unit,
     onAddAccount: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    onCalendar: () -> Unit,
+    onContacts: () -> Unit
 ) {
     var collapsed by remember { mutableStateOf(setOf<Long>()) }
     Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(12.dp)) {
@@ -687,6 +697,8 @@ private fun FolderDrawer(
             }
         }
         HorizontalDivider(Modifier.padding(vertical = 10.dp, horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+        DrawerItem(Icons.Outlined.CalendarMonth, "Kalender", 0, false, onClick = onCalendar)
+        DrawerItem(Icons.Outlined.Contacts, "Kontakte", 0, false, onClick = onContacts)
         DrawerItem(Icons.Outlined.PersonAdd, "Konto hinzufügen", 0, false, onClick = onAddAccount)
         DrawerItem(Icons.Outlined.Settings, "Einstellungen", 0, false, onClick = onSettings)
     }

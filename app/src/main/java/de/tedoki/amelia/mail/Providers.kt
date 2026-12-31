@@ -14,7 +14,11 @@ data class Provider(
     val savesSentCopy: Boolean = false,
     /** Anmeldename ist nur der Teil vor dem @. */
     val localPartLogin: Boolean = false,
-    val hint: String? = null
+    val hint: String? = null,
+    /** Startadresse für Kalender und Kontakte (CalDAV/CardDAV), falls der Anbieter sie bietet. */
+    val davUrl: String? = null,
+    /** Der Anbieter hat keine offene Kalender-/Kontakt-Schnittstelle. */
+    val noDav: Boolean = false
 )
 
 object Providers {
@@ -27,29 +31,34 @@ object Providers {
         Provider(
             "GMX", listOf("gmx.de", "gmx.net", "gmx.at", "gmx.ch", "gmx.com"),
             s("imap.gmx.net", 993, TLS), s("pop.gmx.net", 995, TLS), s("mail.gmx.net", 587, START),
-            hint = "IMAP/POP3 muss im GMX-Webmailer unter Einstellungen → POP3/IMAP Abruf einmal erlaubt werden."
+            hint = "IMAP/POP3 muss im GMX-Webmailer unter Einstellungen → POP3/IMAP Abruf einmal erlaubt werden.",
+            noDav = true
         ),
         Provider(
             "WEB.DE", listOf("web.de"),
             s("imap.web.de", 993, TLS), s("pop3.web.de", 995, TLS), s("smtp.web.de", 587, START),
-            hint = "IMAP/POP3 muss im WEB.DE-Webmailer unter Einstellungen → POP3/IMAP Abruf einmal erlaubt werden."
+            hint = "IMAP/POP3 muss im WEB.DE-Webmailer unter Einstellungen → POP3/IMAP Abruf einmal erlaubt werden.",
+            noDav = true
         ),
         Provider(
             "T-Online", listOf("t-online.de", "magenta.de"),
             s("secureimap.t-online.de", 993, TLS), s("securepop.t-online.de", 995, TLS), s("securesmtp.t-online.de", 465, TLS),
-            hint = "T-Online verlangt ein eigenes E-Mail-Passwort (nicht das Kundencenter-Passwort)."
+            hint = "T-Online verlangt ein eigenes E-Mail-Passwort (nicht das Kundencenter-Passwort).",
+            noDav = true
         ),
         Provider(
             "Gmail", listOf("gmail.com", "googlemail.com"),
             s("imap.gmail.com", 993, TLS), s("pop.gmail.com", 995, TLS), s("smtp.gmail.com", 465, TLS),
             savesSentCopy = true,
-            hint = "Gmail funktioniert nur mit einem App-Passwort (Google-Konto → Sicherheit → 2-Faktor → App-Passwörter)."
+            hint = "Gmail funktioniert nur mit einem App-Passwort (Google-Konto → Sicherheit → 2-Faktor → App-Passwörter).",
+            noDav = true
         ),
         Provider(
             "Outlook / Hotmail", listOf("outlook.com", "outlook.de", "hotmail.com", "hotmail.de", "live.com", "live.de", "msn.com"),
             s("outlook.office365.com", 993, TLS), s("outlook.office365.com", 995, TLS), s("smtp-mail.outlook.com", 587, START),
             savesSentCopy = true,
-            hint = "Microsoft erlaubt bei privaten Konten oft nur noch OAuth-Anmeldung. Passwort-Anmeldung kann scheitern."
+            hint = "Microsoft erlaubt bei privaten Konten oft nur noch OAuth-Anmeldung. Passwort-Anmeldung kann scheitern.",
+            noDav = true
         ),
         Provider(
             "iCloud", listOf("icloud.com", "me.com", "mac.com"),
@@ -69,11 +78,13 @@ object Providers {
         ),
         Provider(
             "mailbox.org", listOf("mailbox.org"),
-            s("imap.mailbox.org", 993, TLS), s("pop3.mailbox.org", 995, TLS), s("smtp.mailbox.org", 465, TLS)
+            s("imap.mailbox.org", 993, TLS), s("pop3.mailbox.org", 995, TLS), s("smtp.mailbox.org", 465, TLS),
+            davUrl = "https://dav.mailbox.org/"
         ),
         Provider(
             "Posteo", listOf("posteo.de", "posteo.net", "posteo.org", "posteo.eu"),
-            s("posteo.de", 993, TLS), s("posteo.de", 995, TLS), s("posteo.de", 465, TLS)
+            s("posteo.de", 993, TLS), s("posteo.de", 995, TLS), s("posteo.de", 465, TLS),
+            davUrl = "https://posteo.de:8443/"
         ),
         Provider(
             "IONOS / 1&1", listOf("ionos.de", "online.de", "onlinehome.de", "1und1.de"),

@@ -475,7 +475,7 @@ class MailRepository private constructor(private val context: Context) {
             flagged = h.flags.any { it.equals("\\Flagged", true) },
             answered = h.flags.any { it.equals("\\Answered", true) },
             listUnsubscribe = hm["list-unsubscribe"].orEmpty(),
-            authResult = MimeUtil.authResult(hm["authentication-results"]),
+            authResult = MimeUtil.authResult(hm["authentication-results"], MimeUtil.trustedAuthDomains(a.inHost, a.email), from?.email),
             bccList = MimeUtil.decodeEncodedWords(hm["bcc"].orEmpty())
         )
         // Vollständig nur, wenn keine weiteren Textteile zusammengesetzt werden müssen
@@ -571,7 +571,7 @@ class MailRepository private constructor(private val context: Context) {
             hasAttachments = layout.attachments.isNotEmpty(),
             seen = seen,
             listUnsubscribe = h["list-unsubscribe"].orEmpty(),
-            authResult = MimeUtil.authResult(h["authentication-results"]),
+            authResult = MimeUtil.authResult(h["authentication-results"], MimeUtil.trustedAuthDomains(a.inHost, a.email), from?.email),
             bccList = MimeUtil.decodeEncodedWords(h["bcc"].orEmpty())
         )
         val id = messages.insertIgnore(m)

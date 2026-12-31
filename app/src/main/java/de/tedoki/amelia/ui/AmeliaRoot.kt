@@ -102,6 +102,8 @@ fun AmeliaRoot(vm: AmeliaViewModel) {
                         is Screen.Compose -> ComposeScreen(vm, top.args)
                         Screen.Settings -> SettingsScreen(vm)
                         is Screen.AccountEditor -> AccountEditorScreen(vm, top.id)
+                        Screen.Calendar -> de.tedoki.amelia.ui.dav.CalendarScreen(vm)
+                        Screen.Contacts -> de.tedoki.amelia.ui.dav.ContactsScreen(vm)
                     }
                 }
             }

@@ -311,21 +311,52 @@ object MimeUtil {
      * Wertet die oberste "Authentication-Results"-Kopfzeile aus, die der eigene Mailserver
      * beim Empfang einträgt (SPF, DKIM, DMARC). Ergebnis: "pass", "fail" oder "" (unbekannt).
      */
-    fun authResult(header: String?): String {
+    fun authResult(header: String?, trustedDomains: Set<String> = emptySet(), fromEmail: String? = null): String {
         if (header.isNullOrBlank()) return ""
         val h = header.lowercase(Locale.US)
+        // Nur das Ergebnis des eigenen Mailservers zählt: Die authserv-id (erstes Feld) muss zu
+        // Server oder Mailadresse des Kontos passen. Fremde oder gefälschte Header werden ignoriert.
+        val authservId = h.substringBefore(';').trim().substringBefore(' ').trim()
+        if (trustedDomains.isEmpty() || authservId.isEmpty()) return ""
+        if (trustedDomains.none { authservId == it || authservId.endsWith(".$it") }) return ""
         fun result(method: String): String? =
             Regex("(^|[\\s;])$method\\s*=\\s*([a-z]+)").find(h)?.groupValues?.get(2)
         val dmarc = result("dmarc")
         val dkim = result("dkim")
         val spf = result("spf")
-        return when {
+        val verdict = when {
             dmarc == "fail" -> "fail"
             dmarc == "pass" -> "pass"
             dkim in setOf("fail", "neutral", "permerror") && spf in setOf("fail", "softfail") -> "fail"
             dkim == null && spf == "fail" -> "fail"
             else -> ""
         }
+        if (verdict == "pass") {
+            // Die geprüfte Domain muss zum sichtbaren Absender passen, sonst kein Schild.
+            val checked = Regex("header\\.from\\s*=\\s*([a-z0-9.-]+)").find(h)?.groupValues?.get(1)
+            val fromDomain = fromEmail?.substringAfter('@', "")?.lowercase(Locale.US).orEmpty()
+            if (checked != null && fromDomain.isNotEmpty() && orgDomain(checked) != orgDomain(fromDomain)) return ""
+        }
+        return verdict
+    }
+
+    /** Grobe "Organisationsdomain": die letzten zwei Labels (drei bei co.uk u. ä.). */
+    fun orgDomain(host: String): String {
+        val labels = host.lowercase(Locale.US).trim('.').split('.').filter { it.isNotEmpty() }
+        if (labels.size <= 2) return labels.joinToString(".")
+        val second = labels[labels.size - 2]
+        val take = if (labels.last().length == 2 && second in setOf("co", "com", "org", "net", "ac", "gov")) 3 else 2
+        return labels.takeLast(take).joinToString(".")
+    }
+
+    /** Domains, deren Authentication-Results für ein Konto vertrauenswürdig sind. */
+    fun trustedAuthDomains(imapHost: String, email: String): Set<String> {
+        val set = mutableSetOf<String>()
+        if (imapHost.isNotBlank()) set += orgDomain(imapHost)
+        val mailDomain = email.substringAfter('@', "")
+        if (mailDomain.isNotBlank()) set += orgDomain(mailDomain)
+        if ("gmail.com" in set || "googlemail.com" in set) set += "google.com"
+        return set
     }
 
     // ---------------------------------------------------------------- Adressen

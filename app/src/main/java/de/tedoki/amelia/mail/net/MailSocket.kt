@@ -216,6 +216,20 @@ class MailSocket(
         return buffer
     }
 
+    /** Liest bis die Gegenseite die Verbindung schließt (HTTP ohne Längenangabe). */
+    fun readToEnd(maxBytes: Int = 64 * 1024 * 1024): ByteArray {
+        val stream = input ?: throw MailException("Keine Verbindung", kind = MailException.Kind.NETWORK)
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        while (true) {
+            val n = stream.read(buffer)
+            if (n == -1) break
+            out.write(buffer, 0, n)
+            if (out.size() > maxBytes) throw MailException("Antwort des Servers ist zu groß.")
+        }
+        return out.toByteArray()
+    }
+
     fun write(text: String) = write(text.toByteArray(Charsets.UTF_8))
 
     fun write(bytes: ByteArray) {

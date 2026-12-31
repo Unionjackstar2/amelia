@@ -70,6 +70,8 @@ sealed interface Screen {
     data class Compose(val args: ComposeArgs) : Screen
     data object Settings : Screen
     data class AccountEditor(val id: Long?) : Screen
+    data object Calendar : Screen
+    data object Contacts : Screen
 }
 
 sealed interface Mailbox {
@@ -86,7 +88,15 @@ class AmeliaViewModel(app: Application) : AndroidViewModel(app) {
 
     val repo = MailRepository.get(app)
     val settings = AppSettings.get(app)
+    val dav = de.tedoki.amelia.data.DavRepository.get(app)
     private val dao = repo.db.messages()
+
+    init {
+        // Kalender und Kontakte im Hintergrund auffrischen (höchstens alle 6 Stunden)
+        viewModelScope.launch {
+            try { dav.refreshAll(6 * 3_600_000L) } catch (_: Exception) {}
+        }
+    }
 
     private fun <T> kotlinx.coroutines.flow.Flow<T>.state(initial: T): StateFlow<T> =
         stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
@@ -413,7 +423,13 @@ class AmeliaViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- Verfassen
 
-    suspend fun contacts(q: String): List<Contact> = if (q.length < 2) emptyList() else repo.contacts(q)
+    suspend fun contacts(q: String): List<Contact> {
+        if (q.length < 2) return emptyList()
+        val local = repo.contacts(q)
+        val server = dav.search(q)
+        val seen = HashSet<String>()
+        return (server + local).filter { seen.add(it.email.lowercase()) }.take(8)
+    }
 
     suspend fun prepareCompose(args: ComposeArgs): ComposeInit {
         val accs = accounts.value?.takeIf { it.isNotEmpty() } ?: repo.allAccounts()
