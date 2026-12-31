@@ -21,6 +21,7 @@ import de.tedoki.amelia.data.NotificationContent
 import de.tedoki.amelia.data.db.Account
 import de.tedoki.amelia.data.db.Message
 import de.tedoki.amelia.data.db.Pending
+import de.tedoki.amelia.mail.dav.CalEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -29,6 +30,8 @@ object Notifier {
     const val CHANNEL_MAIL = "mail"
     const val CHANNEL_PUSH = "push"
     const val CHANNEL_REMINDER = "reminder"
+    const val CHANNEL_EVENTS = "events"
+    const val EXTRA_OPEN_CALENDAR = "openCalendar"
     const val EXTRA_MESSAGE_ID = "messageId"
     const val PUSH_NOTIFICATION_ID = 1
 
@@ -43,6 +46,11 @@ object Notifier {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_REMINDER, "Geparkte Nachrichten", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "Erinnert, wenn eine geparkte Nachricht zurück ist"
+            }
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_EVENTS, "Termine", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Erinnert an Termine aus deinem Kalender"
             }
         )
         nm.createNotificationChannel(
@@ -144,6 +152,39 @@ object Notifier {
             .setContentIntent(openIntent(context, m.id))
             .build()
         try { NotificationManagerCompat.from(context).notify(m.id.toInt(), n) } catch (_: SecurityException) {}
+    }
+
+    fun eventReminder(context: Context, e: CalEvent) {
+        if (!allowed(context)) return
+        val settings = AppSettings.get(context)
+        val hidden = settings.notificationContent.value == NotificationContent.MINIMAL
+        val pattern = java.text.SimpleDateFormat(if (e.allDay) "EEEE, d. MMMM" else "EEEE, d. MMMM, HH:mm 'Uhr'", java.util.Locale.GERMANY)
+        val text = pattern.format(java.util.Date(e.start)) + if (e.location.isBlank()) "" else " · ${e.location}"
+        val id = (e.uid + e.start).hashCode()
+        val open = PendingIntent.getActivity(
+            context, 7002,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_OPEN_CALENDAR, true)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val public = NotificationCompat.Builder(context, CHANNEL_EVENTS)
+            .setSmallIcon(R.drawable.ic_stat_mail)
+            .setContentTitle("Termin")
+            .build()
+        val n = NotificationCompat.Builder(context, CHANNEL_EVENTS)
+            .setSmallIcon(R.drawable.ic_stat_mail)
+            .setContentTitle(if (hidden) "Termin" else e.title)
+            .setContentText(if (hidden) "Tippen zum Anzeigen" else text)
+            .setCategory(NotificationCompat.CATEGORY_EVENT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(public)
+            .setSilent(settings.inQuietHours())
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        try { NotificationManagerCompat.from(context).notify("event", id, n) } catch (_: SecurityException) {}
     }
 
     fun cancel(context: Context, messageId: Long) = NotificationManagerCompat.from(context).cancel(messageId.toInt())

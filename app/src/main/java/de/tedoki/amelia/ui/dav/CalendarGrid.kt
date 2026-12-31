@@ -2,6 +2,10 @@ package de.tedoki.amelia.ui.dav
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -31,16 +35,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -51,12 +59,16 @@ import androidx.compose.ui.unit.sp
 import de.tedoki.amelia.mail.dav.CalEvent
 import de.tedoki.amelia.ui.components.GlassIconButton
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
-private val HOUR_HEIGHT = 60.dp
+/** Grenzen der Stundenhöhe in dp: ganzer Tag auf einen Blick bis Viertelstunden lesbar. */
+private const val MIN_HOUR = 24f
+private const val MAX_HOUR = 200f
 private val GUTTER = 50.dp
 private val WEEKDAYS = listOf("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 private val rangeFormat = SimpleDateFormat("d. MMM", Locale.GERMANY)
@@ -99,6 +111,29 @@ private fun Modifier.swipePages(onPrev: () -> Unit, onNext: () -> Unit): Modifie
             },
             onHorizontalDrag = { _, amount -> total += amount }
         )
+    }
+}
+
+/** Zwei Finger auseinander oder zusammen: meldet Zoomfaktor und Höhe der Mitte zwischen den Fingern. */
+@Composable
+private fun Modifier.pinch(onZoom: (Float, Float) -> Unit): Modifier {
+    val zoomed by rememberUpdatedState(onZoom)
+    return this.pointerInput(Unit) {
+        awaitEachGesture {
+            var pinching = false
+            // Vor dem Scrollen und Tippen auswerten, sonst schnappt sich das Raster die Finger
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.count { it.pressed } >= 2) {
+                    pinching = true
+                    val zoom = event.calculateZoom()
+                    val center = event.calculateCentroid()
+                    if (zoom != 1f && zoom > 0f && center.isSpecified) zoomed(zoom, center.y)
+                }
+                if (pinching) event.changes.forEach { it.consume() }
+            } while (event.changes.any { it.pressed })
+        }
     }
 }
 
@@ -149,17 +184,27 @@ internal fun ColumnScope.TimeGrid(
     count: Int,
     setAnchor: (Long) -> Unit,
     onOpen: (CalEvent) -> Unit,
-    onCreate: (Long) -> Unit
+    onCreate: (Long) -> Unit,
+    savedHourHeight: Int,
+    saveHourHeight: (Int) -> Unit
 ) {
+    var hour by remember { mutableStateOf(savedHourHeight.toFloat().coerceIn(MIN_HOUR, MAX_HOUR)) }
+    val hourHeight = hour.dp
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(hour) {
+        delay(400)
+        if (hour.roundToInt() != savedHourHeight) saveHourHeight(hour.roundToInt())
+    }
     val now = rememberNow()
     val today = startOfDay(now)
     val first = if (count == 7) mondayOf(anchor) else startOfDay(anchor)
     val days = remember(first, count) { (0 until count).map { addDays(first, it) } }
     val allDay = remember(events, days) { days.map { d -> eventsOn(events, d).filter { it.allDay } } }
-    val blocks = remember(events, days) { days.map { layoutDay(events, it) } }
+    val minBlock = minBlockMinutes(hour)
+    val blocks = remember(events, days, minBlock) { days.map { layoutDay(events, it, minBlock) } }
     val line = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val hourPx = with(LocalDensity.current) { HOUR_HEIGHT.toPx() }
+    val hourPx = with(LocalDensity.current) { hourHeight.toPx() }
     val scroll = rememberScrollState(initial = (hourPx * 7).toInt())
     val prev = { setAnchor(addDays(first, -count)) }
     val next = { setAnchor(addDays(first, count)) }
@@ -211,28 +256,44 @@ internal fun ColumnScope.TimeGrid(
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(line))
 
-        Row(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
-            Box(Modifier.width(GUTTER).height(HOUR_HEIGHT * 24)) {
+        val zoom: (Float, Float) -> Unit = { factor, y ->
+            val next = (hour * factor).coerceIn(MIN_HOUR, MAX_HOUR)
+            // Die Uhrzeit zwischen den Fingern bleibt an ihrer Stelle
+            val delta = (scroll.value + y) * (next / hour - 1f)
+            hour = next
+            val rest = delta - scroll.dispatchRawDelta(delta)
+            if (rest > 0.5f) scope.launch {
+                withFrameNanos { }
+                scroll.dispatchRawDelta(rest)
+            }
+        }
+        Row(Modifier.weight(1f).fillMaxWidth().pinch(zoom).verticalScroll(scroll)) {
+            Box(Modifier.width(GUTTER).height(hourHeight * 24)) {
                 for (h in 1..23) {
                     Text(
                         "%02d:00".format(h), fontSize = 12.sp, lineHeight = 16.sp, color = muted, textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().offset(y = HOUR_HEIGHT * h - 8.dp)
+                        modifier = Modifier.fillMaxWidth().offset(y = hourHeight * h - 8.dp)
                     )
                 }
             }
             days.forEachIndexed { index, day ->
                 val create by rememberUpdatedState(onCreate)
+                val currentHourPx by rememberUpdatedState(hourPx)
                 BoxWithConstraints(
-                    Modifier.weight(1f).height(HOUR_HEIGHT * 24)
+                    Modifier.weight(1f).height(hourHeight * 24)
                         .drawBehind {
                             val stroke = 1.dp.toPx()
                             drawLine(line, Offset(0f, 0f), Offset(0f, size.height), stroke)
                             for (h in 1..23) drawLine(line, Offset(0f, hourPx * h), Offset(size.width, hourPx * h), stroke)
+                            // Stark vergrößert helfen Linien zur halben Stunde
+                            if (hour >= 100f) for (h in 0..23) {
+                                drawLine(line.copy(alpha = 0.07f), Offset(0f, hourPx * (h + 0.5f)), Offset(size.width, hourPx * (h + 0.5f)), stroke)
+                            }
                         }
                         .pointerInput(day) {
                             // Freie Stelle antippen: neuer Termin zur halben Stunde
                             detectTapGestures { p ->
-                                val half = (p.y / hourPx * 2).toInt().coerceIn(0, 47)
+                                val half = (p.y / currentHourPx * 2).toInt().coerceIn(0, 47)
                                 create(atMinute(day, half * 30))
                             }
                         }
@@ -243,9 +304,9 @@ internal fun ColumnScope.TimeGrid(
                         val color = blockColor(colorOf(b.event), b.event.end <= now)
                         Box(
                             Modifier
-                                .offset(x = width * b.column, y = HOUR_HEIGHT * (b.startMin / 60f))
+                                .offset(x = width * b.column, y = hourHeight * (b.startMin / 60f))
                                 .width(width)
-                                .height(HOUR_HEIGHT * ((b.endMin - b.startMin) / 60f))
+                                .height(hourHeight * ((b.endMin - b.startMin) / 60f))
                                 .padding(start = 1.dp, end = 1.dp, bottom = 1.dp)
                                 .clip(RoundedCornerShape(5.dp))
                                 .background(color)
@@ -254,12 +315,12 @@ internal fun ColumnScope.TimeGrid(
                         ) {
                             Text(
                                 b.event.title, color = textOn(color), fontSize = 11.sp, lineHeight = 13.sp,
-                                maxLines = ((b.endMin - b.startMin) / 14).coerceIn(1, 12), overflow = TextOverflow.Ellipsis
+                                maxLines = ((hour * (b.endMin - b.startMin) / 60f - 5f) / 13f).toInt().coerceIn(1, 20), overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                     if (day == today) {
-                        val y = HOUR_HEIGHT * (minuteOfDay(now) / 60f)
+                        val y = hourHeight * (minuteOfDay(now) / 60f)
                         val mark = MaterialTheme.colorScheme.onSurface
                         Box(Modifier.offset(y = y - 1.dp).fillMaxWidth().height(2.dp).background(mark))
                         Box(Modifier.offset(x = (-4).dp, y = y - 4.dp).size(8.dp).clip(CircleShape).background(mark))

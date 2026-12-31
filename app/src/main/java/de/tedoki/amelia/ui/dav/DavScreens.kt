@@ -38,7 +38,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,16 +54,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import de.tedoki.amelia.data.CalendarMode as CalMode
 import de.tedoki.amelia.data.DavState
 import de.tedoki.amelia.mail.dav.CalEvent
 import de.tedoki.amelia.mail.dav.ContactInput
 import de.tedoki.amelia.mail.dav.DavCollection
 import de.tedoki.amelia.mail.dav.DavContact
-import de.tedoki.amelia.mail.dav.EventInput
 import de.tedoki.amelia.mail.net.friendlyMessage
 import de.tedoki.amelia.ui.AmeliaViewModel
 import de.tedoki.amelia.ui.ComposeArgs
@@ -83,7 +81,6 @@ import java.util.Date
 import java.util.Locale
 
 private val dayFormat = SimpleDateFormat("EEEE, d. MMMM yyyy", Locale.GERMANY)
-private val dateFormat = SimpleDateFormat("EEE, d. MMM yyyy", Locale.GERMANY)
 private val timeFormat = SimpleDateFormat("HH:mm", Locale.GERMANY)
 
 @Composable
@@ -96,7 +93,7 @@ private fun DavTopBar(title: String, onBack: () -> Unit, actions: @Composable ()
     }
 }
 
-private fun pickDate(context: Context, current: Long, onPicked: (Long) -> Unit) {
+internal fun pickDate(context: Context, current: Long, onPicked: (Long) -> Unit) {
     val c = java.util.Calendar.getInstance().apply { timeInMillis = current }
     DatePickerDialog(
         context,
@@ -108,7 +105,7 @@ private fun pickDate(context: Context, current: Long, onPicked: (Long) -> Unit) 
     ).show()
 }
 
-private fun pickTime(context: Context, current: Long, onPicked: (Long) -> Unit) {
+internal fun pickTime(context: Context, current: Long, onPicked: (Long) -> Unit) {
     val c = java.util.Calendar.getInstance().apply { timeInMillis = current }
     TimePickerDialog(
         context,
@@ -132,13 +129,21 @@ fun CalendarScreen(vm: AmeliaViewModel) {
     val calendars by vm.dav.calendars.collectAsState()
     val scope = rememberCoroutineScope()
     var past by remember { mutableStateOf(false) }
-    var mode by rememberSaveable { mutableStateOf(CalMode.LIST) }
+    // Zuletzt gewählte Ansicht; der Sprung aus dem Monat in einen Tag ist nur vorübergehend
+    val savedMode by vm.settings.calendarMode.collectAsState()
+    var dayFromMonth by rememberSaveable { mutableStateOf(false) }
+    val mode = if (dayFromMonth) CalMode.DAYS5 else savedMode
+    val setMode: (CalMode) -> Unit = { dayFromMonth = false; vm.settings.setCalendarMode(it) }
+    val hourHeight by vm.settings.calendarHourHeight.collectAsState()
     var anchor by remember { mutableStateOf(startOfDay(System.currentTimeMillis())) }
+    var showing by remember { mutableStateOf<CalEvent?>(null) }
     var editing by remember { mutableStateOf<CalEvent?>(null) }
+    var copying by remember { mutableStateOf<CalEvent?>(null) }
     var creating by remember { mutableStateOf<Long?>(null) }
     val loading = status.values.any { it.state == DavState.LOADING }
 
     LaunchedEffect(Unit) { vm.dav.refreshAll(5 * 60_000L) }
+    BackHandler(enabled = dayFromMonth) { dayFromMonth = false }
 
     val today = startOfDay(System.currentTimeMillis())
     val shown = remember(events, past, today) {
@@ -174,10 +179,7 @@ fun CalendarScreen(vm: AmeliaViewModel) {
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Pill("Liste", mode == CalMode.LIST) { mode = CalMode.LIST }
-                Pill("5 Tage", mode == CalMode.DAYS5) { mode = CalMode.DAYS5 }
-                Pill("7 Tage", mode == CalMode.DAYS7) { mode = CalMode.DAYS7 }
-                Pill("Monat", mode == CalMode.MONTH) { mode = CalMode.MONTH }
+                CalMode.values().forEach { m -> Pill(m.label, mode == m) { setMode(m) } }
                 if (mode == CalMode.LIST) {
                     Spacer(Modifier.width(8.dp))
                     Pill("Anstehend", !past) { past = false }
@@ -209,7 +211,7 @@ fun CalendarScreen(vm: AmeliaViewModel) {
                             )
                         } else {
                             val e = row as CalEvent
-                            EventRow(e, colorOf(e).toArgb()) { editing = e }
+                            EventRow(e, colorOf(e).toArgb()) { showing = e }
                         }
                     }
                 }
@@ -224,10 +226,10 @@ fun CalendarScreen(vm: AmeliaViewModel) {
             } else if (mode == CalMode.MONTH) {
                 MonthGrid(events, colorOf, anchor, { anchor = it }) { day ->
                     anchor = day
-                    mode = CalMode.DAYS5
+                    dayFromMonth = true
                 }
             } else {
-                TimeGrid(events, colorOf, anchor, if (mode == CalMode.DAYS5) 5 else 7, { anchor = it }, { editing = it }) { creating = it }
+                TimeGrid(events, colorOf, anchor, if (mode == CalMode.DAYS5) 5 else 7, { anchor = it }, { showing = it }, { creating = it }, hourHeight) { vm.settings.setCalendarHourHeight(it) }
             }
             if (mode != CalMode.LIST && calendars.isNotEmpty()) {
                 // Welche Farbe zu welchem Kalender gehört
@@ -254,11 +256,13 @@ fun CalendarScreen(vm: AmeliaViewModel) {
         }
     }
 
-    creating?.let { start -> EventEditor(vm, null, start) { creating = null } }
-    editing?.let { e -> EventEditor(vm, e, e.start) { editing = null } }
+    showing?.let { e ->
+        EventSheet(vm, e, { showing = null; editing = e }, { showing = null; copying = e }) { showing = null }
+    }
+    creating?.let { start -> EventEditor(vm, null, null, start, calendarColor) { creating = null } }
+    copying?.let { e -> EventEditor(vm, null, e, e.start, calendarColor) { copying = null } }
+    editing?.let { e -> EventEditor(vm, e, null, e.start, calendarColor) { editing = null } }
 }
-
-private enum class CalMode { LIST, DAYS5, DAYS7, MONTH }
 
 private fun nextFullHour(): Long = java.util.Calendar.getInstance().apply {
     add(java.util.Calendar.HOUR_OF_DAY, 1)
@@ -286,161 +290,6 @@ private fun EventRow(e: CalEvent, color: Int?, onClick: () -> Unit) {
                 Text(e.location, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-    }
-}
-
-@Composable
-private fun EventEditor(vm: AmeliaViewModel, existing: CalEvent?, initialStart: Long, onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val calendars by vm.dav.calendars.collectAsState()
-    val accounts by vm.accounts.collectAsState()
-    var chosen by remember {
-        mutableStateOf(
-            calendars.firstOrNull { existing != null && it.first == existing.accountId && it.second.url == existing.calendarUrl }
-                ?: calendars.firstOrNull()
-        )
-    }
-    var title by remember { mutableStateOf(existing?.title?.takeIf { it != "(Ohne Titel)" }.orEmpty()) }
-    var location by remember { mutableStateOf(existing?.location.orEmpty()) }
-    var notes by remember { mutableStateOf(existing?.description.orEmpty()) }
-    var allDay by remember { mutableStateOf(existing?.allDay ?: false) }
-    val firstStart = existing?.start ?: initialStart
-    var start by remember { mutableStateOf(firstStart) }
-    var end by remember {
-        mutableStateOf(
-            when {
-                existing == null -> firstStart + 3_600_000L
-                existing.allDay -> (existing.end - 1).coerceAtLeast(existing.start)
-                else -> existing.end
-            }
-        )
-    }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var confirmDelete by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
-    val recurring = existing?.recurring == true
-
-    fun setStart(v: Long) {
-        val length = (end - start).coerceAtLeast(0)
-        start = v
-        end = v + length
-    }
-
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(if (existing == null) "Neuer Termin" else "Termin") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(title, { title = it }, label = { Text("Titel") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                if (recurring) {
-                    Text(
-                        "Dieser Termin wiederholt sich. Zeiten lassen sich hier nicht ändern, Titel, Ort und Notizen schon (gilt für die ganze Serie).",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Ganztägig", Modifier.weight(1f))
-                        Switch(allDay, { allDay = it })
-                    }
-                    Text("Beginn", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Pill(dateFormat.format(Date(start)), false) { pickDate(context, start) { setStart(it) } }
-                        if (!allDay) Pill(timeFormat.format(Date(start)), false) { pickTime(context, start) { setStart(it) } }
-                    }
-                    Text("Ende", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Pill(dateFormat.format(Date(end)), false) { pickDate(context, end) { end = maxOf(it, if (allDay) startOfDay(start) else start) } }
-                        if (!allDay) Pill(timeFormat.format(Date(end)), false) { pickTime(context, end) { end = maxOf(it, start) } }
-                    }
-                }
-                OutlinedTextField(location, { location = it }, label = { Text("Ort") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(notes, { notes = it }, label = { Text("Notizen") }, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
-                if (existing == null && calendars.size > 1) {
-                    Box {
-                        val c = chosen
-                        Pill(
-                            if (c == null) "Kalender wählen" else c.second.name + " · " + (accounts?.firstOrNull { it.id == c.first }?.label.orEmpty()),
-                            true
-                        ) { menu = true }
-                        DropdownMenu(menu, { menu = false }) {
-                            calendars.forEach { (accountId, cal) ->
-                                DropdownMenuItem(
-                                    text = { Text(cal.name + " · " + accounts?.firstOrNull { it.id == accountId }?.label.orEmpty()) },
-                                    onClick = { chosen = accountId to cal; menu = false }
-                                )
-                            }
-                        }
-                    }
-                }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                if (busy) MorphLoader(size = 28.dp)
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = !busy,
-                onClick = {
-                    val target = chosen
-                    if (title.isBlank()) { error = "Bitte einen Titel eingeben."; return@TextButton }
-                    if (target == null) { error = "Kein Kalender verfügbar."; return@TextButton }
-                    busy = true
-                    error = null
-                    scope.launch {
-                        try {
-                            val input = EventInput(
-                                title.trim(),
-                                if (allDay) startOfDay(start) else start,
-                                if (allDay) startOfDay(end) else maxOf(end, start),
-                                allDay, location.trim(), notes.trim()
-                            )
-                            vm.dav.saveEvent(existing?.accountId ?: target.first, target.second.let { c ->
-                                if (existing != null) DavCollection(existing.calendarUrl, c.name, c.kind) else c
-                            }, existing, input)
-                            onDismiss()
-                        } catch (e: Throwable) {
-                            if (e is kotlinx.coroutines.CancellationException) throw e
-                            error = e.friendlyMessage()
-                            busy = false
-                        }
-                    }
-                }
-            ) { Text("Speichern") }
-        },
-        dismissButton = {
-            Row {
-                if (existing != null) TextButton(enabled = !busy, onClick = { confirmDelete = true }) {
-                    Text("Löschen", color = MaterialTheme.colorScheme.error)
-                }
-                TextButton(enabled = !busy, onClick = onDismiss) { Text("Abbrechen") }
-            }
-        }
-    )
-
-    if (confirmDelete && existing != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Termin löschen?") },
-            text = { Text(if (recurring) "Der Termin wiederholt sich. Die ganze Serie wird gelöscht." else "„${existing.title}“ wird auch auf dem Server gelöscht.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    busy = true
-                    scope.launch {
-                        try {
-                            vm.dav.deleteEvent(existing)
-                            onDismiss()
-                        } catch (e: Throwable) {
-                            if (e is kotlinx.coroutines.CancellationException) throw e
-                            error = e.friendlyMessage()
-                            busy = false
-                        }
-                    }
-                }) { Text("Löschen", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Abbrechen") } }
-        )
     }
 }
 

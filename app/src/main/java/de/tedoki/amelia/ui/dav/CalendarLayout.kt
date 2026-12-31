@@ -14,8 +14,8 @@ internal data class DayBlock(
 
 internal const val DAY_MINUTES = 24 * 60
 
-/** Kürzere Termine werden so hoch gezeichnet, dass der Titel lesbar bleibt. */
-internal const val MIN_BLOCK_MINUTES = 25
+/** Kürzere Termine werden so hoch gezeichnet, dass der Titel lesbar bleibt (abhängig vom Zoom). */
+internal fun minBlockMinutes(hourHeight: Float): Int = kotlin.math.ceil(17f / hourHeight * 60).toInt().coerceIn(10, 45)
 
 internal fun startOfDay(ms: Long): Long = Calendar.getInstance().apply {
     timeInMillis = ms
@@ -83,15 +83,15 @@ internal fun eventsOn(events: List<CalEvent>, day: Long): List<CalEvent> {
 }
 
 /** Ordnet die Termine eines Tages an; gleichzeitige Termine teilen sich die Spaltenbreite. */
-internal fun layoutDay(events: List<CalEvent>, day: Long): List<DayBlock> {
+internal fun layoutDay(events: List<CalEvent>, day: Long, minBlock: Int = 25): List<DayBlock> {
     val dayEnd = addDays(day, 1)
     class Item(val e: CalEvent, val s: Int, val t: Int) { var col = 0 }
 
     val items = eventsOn(events, day).filter { !it.allDay }.map { e ->
         val rawStart = if (e.start <= day) 0 else minuteOfDay(e.start)
-        val s = rawStart.coerceAtMost(DAY_MINUTES - MIN_BLOCK_MINUTES)
+        val s = rawStart.coerceAtMost(DAY_MINUTES - minBlock)
         val t = if (e.end >= dayEnd) DAY_MINUTES else minuteOfDay(e.end)
-        Item(e, s, t.coerceIn(s + MIN_BLOCK_MINUTES, DAY_MINUTES))
+        Item(e, s, t.coerceIn(s + minBlock, DAY_MINUTES))
     }.sortedWith(compareBy({ it.s }, { -it.t }))
 
     val out = ArrayList<DayBlock>()

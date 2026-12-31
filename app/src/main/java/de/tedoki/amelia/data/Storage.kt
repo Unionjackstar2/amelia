@@ -103,6 +103,8 @@ enum class LinkCheck(val label: String) {
     NEVER("Direkt öffnen")
 }
 
+enum class CalendarMode(val label: String) { LIST("Liste"), DAYS5("5 Tage"), DAYS7("7 Tage"), MONTH("Monat") }
+
 class AppSettings private constructor(context: Context) {
     private val prefs = context.getSharedPreferences("amelia_settings", Context.MODE_PRIVATE)
 
@@ -140,6 +142,20 @@ class AppSettings private constructor(context: Context) {
     private val _previewLines = intPref("previewLines", 2)
     val previewLines: StateFlow<Int> = _previewLines.asStateFlow()
     fun setPreviewLines(v: Int) = putInt("previewLines", _previewLines, v.coerceIn(1, 3))
+    private val _calendarMode = enumPref("calendarMode", CalendarMode.LIST, CalendarMode.values())
+    val calendarMode: StateFlow<CalendarMode> = _calendarMode.asStateFlow()
+    fun setCalendarMode(v: CalendarMode) = putEnum("calendarMode", _calendarMode, v)
+    /** Höhe einer Stunde im Kalenderraster in dp (per Pinch einstellbar). */
+    private val _calendarHour = intPref("calendarHourHeight", 60)
+    val calendarHourHeight: StateFlow<Int> = _calendarHour.asStateFlow()
+    fun setCalendarHourHeight(v: Int) = putInt("calendarHourHeight", _calendarHour, v)
+    private val _eventReminders = boolPref("eventReminders", true)
+    val eventReminders: StateFlow<Boolean> = _eventReminders.asStateFlow()
+    fun setEventReminders(v: Boolean) = putBool("eventReminders", _eventReminders, v)
+    /** Vorgabe für neue Termine in Minuten, -1 = keine. */
+    private val _defaultReminder = intPref("defaultReminder", -1)
+    val defaultReminder: StateFlow<Int> = _defaultReminder.asStateFlow()
+    fun setDefaultReminder(v: Int) = putInt("defaultReminder", _defaultReminder, v)
     fun setCardStyle(v: CardStyle) = putEnum("cardStyle", _cardStyle, v)
 
     val swipeLeft: StateFlow<SwipeAction> = _swipeLeft.asStateFlow()

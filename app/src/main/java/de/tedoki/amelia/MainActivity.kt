@@ -142,6 +142,7 @@ class MainActivity : FragmentActivity() {
     private fun handleIntent(intent: Intent?) {
         val id = intent?.getLongExtra(Notifier.EXTRA_MESSAGE_ID, -1L) ?: -1L
         if (id > 0) vm.openById(id)
+        if (intent?.getBooleanExtra(Notifier.EXTRA_OPEN_CALENDAR, false) == true) vm.openCalendar()
         if (intent?.action == Intent.ACTION_SENDTO || intent?.action == Intent.ACTION_VIEW) {
             val data = intent.data
             if (data?.scheme.equals("mailto", true)) {

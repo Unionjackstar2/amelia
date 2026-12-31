@@ -19,7 +19,9 @@ import de.tedoki.amelia.mail.dav.VCard
 import de.tedoki.amelia.mail.mime.MimeUtil
 import de.tedoki.amelia.mail.net.MailException
 import de.tedoki.amelia.mail.net.friendlyMessage
+import de.tedoki.amelia.notify.EventReminders
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -177,7 +179,10 @@ class DavRepository private constructor(private val context: Context) {
         _contacts.value = contacts.sortedBy { it.name.lowercase(Locale.getDefault()) }
         _calendars.value = cals
         _books.value = books
+        EventReminders.schedule(context, _events.value)
     }
+
+    fun rescheduleReminders() = EventReminders.schedule(context, _events.value)
 
     suspend fun ensureLoaded() = withContext(Dispatchers.IO) {
         synchronized(this@DavRepository) { loadAll() }
@@ -225,7 +230,7 @@ class DavRepository private constructor(private val context: Context) {
     }
 
     /** Gleicht ein Konto ab. Fehler werden als Status gemeldet, nicht geworfen. */
-    suspend fun refresh(accountId: Long) = withContext(Dispatchers.IO) {
+    suspend fun refresh(accountId: Long) = withContext(Dispatchers.IO + NonCancellable) {
         ensureLoaded()
         val a = mail.account(accountId) ?: return@withContext
         if (!enabled(accountId)) { setStatus(accountId, DavStatus(DavState.OFF)); return@withContext }
@@ -296,23 +301,40 @@ class DavRepository private constructor(private val context: Context) {
 
     private fun fileUrl(collectionUrl: String, name: String) = collectionUrl.trimEnd('/') + "/" + name
 
-    suspend fun saveEvent(accountId: Long, calendar: DavCollection, existing: CalEvent?, input: EventInput) = withContext(Dispatchers.IO) {
+    private fun rawOf(event: CalEvent): String =
+        cache[event.accountId]?.eventFiles?.firstOrNull { it.href == event.href }?.raw
+            ?: throw MailException("Der Termin ist nicht mehr vorhanden. Bitte neu laden.")
+
+    /** [wholeSeries] ist nur bei Serien von Bedeutung. Ein anderer Kalender verschiebt den Termin dorthin. */
+    suspend fun saveEvent(
+        accountId: Long, calendar: DavCollection, existing: CalEvent?, input: EventInput, wholeSeries: Boolean = true
+    ) = withContext(Dispatchers.IO + NonCancellable) {
         val a = mail.account(accountId) ?: throw MailException("Konto nicht gefunden.")
-        val client = clientFor(a)
         if (existing == null) {
             val uid = UUID.randomUUID().toString()
-            client.put(fileUrl(calendar.url, "$uid.ics"), "text/calendar; charset=utf-8", ICal.build(uid, input), null, true)
+            clientFor(a).put(fileUrl(calendar.url, "$uid.ics"), ICS, ICal.build(uid, input), null, true)
         } else {
-            val raw = cache[accountId]?.eventFiles?.firstOrNull { it.href == existing.href }?.raw
-                ?: throw MailException("Der Termin ist nicht mehr vorhanden. Bitte neu laden.")
-            client.put(existing.href, "text/calendar; charset=utf-8", ICal.update(raw, input, keepTimes = existing.recurring), existing.etag, false)
+            val body = ICal.update(rawOf(existing), existing, input, wholeSeries)
+            if (existing.accountId == accountId && existing.calendarUrl == calendar.url) {
+                clientFor(a).put(existing.href, ICS, body, existing.etag, false)
+            } else {
+                // Erst im neuen Kalender anlegen, dann im alten löschen: so geht nichts verloren
+                val source = mail.account(existing.accountId) ?: throw MailException("Konto nicht gefunden.")
+                clientFor(a).put(fileUrl(calendar.url, "${UUID.randomUUID()}.ics"), ICS, body, null, true)
+                clientFor(source).delete(existing.href, existing.etag)
+                if (existing.accountId != accountId) refresh(existing.accountId)
+            }
         }
         refresh(accountId)
     }
 
-    suspend fun deleteEvent(event: CalEvent) = withContext(Dispatchers.IO) {
+    suspend fun deleteEvent(event: CalEvent, wholeSeries: Boolean = true) = withContext(Dispatchers.IO + NonCancellable) {
         val a = mail.account(event.accountId) ?: throw MailException("Konto nicht gefunden.")
-        clientFor(a).delete(event.href, event.etag)
+        if (event.recurring && !wholeSeries) {
+            clientFor(a).put(event.href, ICS, ICal.removeOccurrence(rawOf(event), event), event.etag, false)
+        } else {
+            clientFor(a).delete(event.href, event.etag)
+        }
         refresh(event.accountId)
     }
 
@@ -354,6 +376,7 @@ class DavRepository private constructor(private val context: Context) {
         private const val PAST_MS = 366L * 86_400_000
         private const val FUTURE_MS = 732L * 86_400_000
         private const val CACHE_VERSION = 2
+        private const val ICS = "text/calendar; charset=utf-8"
 
         private fun hostDomain(url: String): String? =
             try { java.net.URI(url).host?.let { MimeUtil.orgDomain(it) } } catch (_: Exception) { null }

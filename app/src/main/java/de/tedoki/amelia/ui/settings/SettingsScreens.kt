@@ -154,6 +154,8 @@ private fun ChoiceRow(title: String, selected: Boolean, onClick: () -> Unit) {
 private fun DavSection(vm: AmeliaViewModel, accounts: List<Account>) {
     val status by vm.dav.status.collectAsState()
     val scope = rememberCoroutineScope()
+    val reminders by vm.settings.eventReminders.collectAsState()
+    val defaultReminder by vm.settings.defaultReminder.collectAsState()
     var urlFor by remember { mutableStateOf<Account?>(null) }
     Section("Kalender & Kontakte") {
         Text(
@@ -161,6 +163,13 @@ private fun DavSection(vm: AmeliaViewModel, accounts: List<Account>) {
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
         )
+        SwitchRow("Termin-Erinnerungen", "Ausschalten, wenn dich schon eine andere Kalender-App erinnert", reminders) {
+            vm.settings.setEventReminders(it)
+            vm.dav.rescheduleReminders()
+        }
+        PickerRow("Erinnerung für neue Termine", defaultReminder, listOf(-1, 0, 5, 10, 15, 30, 60, 1440), {
+            if (it < 0) "Keine" else de.tedoki.amelia.ui.dav.reminderText(it, false)
+        }) { vm.settings.setDefaultReminder(it) }
         accounts.forEach { a ->
             var on by remember(a.id) { mutableStateOf(vm.dav.enabled(a.id)) }
             val st = status[a.id]

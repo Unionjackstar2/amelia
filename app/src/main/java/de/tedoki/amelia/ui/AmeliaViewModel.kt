@@ -133,6 +133,10 @@ class AmeliaViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun replaceTop(s: Screen) { _stack.value = _stack.value.dropLast(1) + s }
 
+    fun openCalendar() {
+        if (_stack.value.lastOrNull() != Screen.Calendar) push(Screen.Calendar)
+    }
+
     fun handleBack(): Boolean {
         if (pop()) return true
         if (searchQuery.value.isNotEmpty()) { setSearch(""); return true }

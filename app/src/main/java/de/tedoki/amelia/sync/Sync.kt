@@ -95,6 +95,13 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 repo.pushAllFlags()
             } else {
                 repo.syncAll(notify = true)
+                // Kalender und Kontakte höchstens stündlich; Fehler dort betreffen die Mails nicht
+                try {
+                    de.tedoki.amelia.data.DavRepository.get(applicationContext).refreshAll(55 * 60_000L)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
             }
             Result.success()
         } catch (e: Exception) {
@@ -123,6 +130,13 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             SyncScheduler.apply(context, AppSettings.get(context).syncMode.value)
+        }
+        if (intent.action in setOf(
+                Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
+                Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED
+            )
+        ) {
+            de.tedoki.amelia.notify.EventReminders.run(context, this)
         }
     }
 }

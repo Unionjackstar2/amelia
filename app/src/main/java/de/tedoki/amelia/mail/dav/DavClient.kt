@@ -214,6 +214,7 @@ class DavClient(private val http: DavHttp) {
         headers["Content-Type"] = contentType
         if (create) headers["If-None-Match"] = "*" else if (!ifMatch.isNullOrBlank()) headers["If-Match"] = ifMatch
         val r = http.request("PUT", url, headers, body.toByteArray(Charsets.UTF_8))
+        if (r.status == 412) throw MailException(CHANGED)
         if (r.status !in 200..299) throw MailException("Der Server hat das Speichern abgelehnt (Fehler ${r.status}).")
         return r.headers["etag"].orEmpty()
     }
@@ -221,6 +222,11 @@ class DavClient(private val http: DavHttp) {
     fun delete(url: String, etag: String?) {
         val headers = if (etag.isNullOrBlank()) emptyMap() else mapOf("If-Match" to etag)
         val r = http.request("DELETE", url, headers)
+        if (r.status == 412) throw MailException(CHANGED)
         if (r.status !in 200..299 && r.status != 404) throw MailException("Der Server hat das Löschen abgelehnt (Fehler ${r.status}).")
+    }
+
+    private companion object {
+        const val CHANGED = "Der Eintrag wurde inzwischen an anderer Stelle geändert. Bitte neu laden und noch einmal versuchen."
     }
 }
